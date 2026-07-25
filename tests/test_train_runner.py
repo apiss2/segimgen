@@ -3,7 +3,14 @@ from pathlib import Path
 
 import pytest
 
-from usimgen.config.schema import DataConfig, ExperimentConfig, MethodConfig, TrainConfig
+from usimgen.config.schema import (
+    DataConfig,
+    ExperimentConfig,
+    InferConfig,
+    MethodConfig,
+    TrainConfig,
+)
+from usimgen.runners import benchmark as benchmark_runner
 from usimgen.runners import train as train_runner
 
 
@@ -338,3 +345,47 @@ def test_run_train_triggers_validation_on_schedule(tmp_path: Path, monkeypatch) 
 
     assert validation_calls == [2, 4]
     assert "validation" in logged_prefixes
+
+
+def test_benchmark_passes_trained_checkpoint_to_infer_without_mutating_original_config(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = _build_config(tmp_path, max_steps=1)
+    original_checkpoint = tmp_path / "configured.pt"
+    trained_checkpoint = tmp_path / "trained" / "latest.pt"
+    config.infer = InferConfig(
+        checkpoint_path=original_checkpoint,
+        output_dir=tmp_path / "infer",
+        num_samples=1,
+    )
+    train_configs: list[ExperimentConfig] = []
+    infer_configs: list[ExperimentConfig] = []
+
+    def _run_train(experiment_config: ExperimentConfig) -> Path:
+        train_configs.append(experiment_config)
+        return trained_checkpoint
+
+    def _run_infer(experiment_config: ExperimentConfig) -> int:
+        infer_configs.append(experiment_config)
+        return 1
+
+    monkeypatch.setattr(benchmark_runner, "run_train", _run_train)
+    monkeypatch.setattr(benchmark_runner, "run_infer", _run_infer)
+
+    row = benchmark_runner._run_experiment(
+        config,
+        skip_train=False,
+        skip_infer=False,
+        skip_eval=True,
+    )
+
+    assert len(train_configs) == 1
+    assert len(infer_configs) == 1
+    assert train_configs[0] is not config
+    assert infer_configs[0] is not config
+    assert infer_configs[0].infer is not config.infer
+    assert infer_configs[0].infer.checkpoint_path == trained_checkpoint.resolve()
+    assert config.infer.checkpoint_path == original_checkpoint
+    assert row["checkpoint_path"] == str(trained_checkpoint.resolve())
+    assert row["generated_samples"] == "1"

@@ -129,8 +129,8 @@ uv run usimgen-train --config configs/experiments/example_sdm.yaml \
 
 手法ごとの対応 sampler:
 
-- SDM / SCDM / ControlNet / SCP-Diff: `ddpm`, `ddim`, `ode_euler`, `ode_heun`, `dpmpp_2m`
-- SemFlow / SymmFlow: `ode_euler`, `ode_heun`
+- SDM / SCDM / ControlNet / SCP-Diff: `ddpm`, `ddim`, `euler_discrete`, `heun_discrete`, `dpmpp_2m`
+- SemFlow / SymmFlow / SymmFlow Lite: `euler`, `heun`
 
 ## 開発
 

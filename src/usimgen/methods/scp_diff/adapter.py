@@ -8,7 +8,11 @@ from usimgen.config.schema import ExperimentConfig
 from usimgen.core.interfaces import Batch, ScalarMetrics
 from usimgen.core.registry import register_method
 from usimgen.infer.noise import resolve_initial_noise
-from usimgen.infer.solvers import resolve_sampler, run_diffusion_sampling
+from usimgen.infer.solvers import (
+    build_diffusion_scheduler,
+    resolve_sampler,
+    run_diffusion_sampling,
+)
 from usimgen.methods.controlnet.adapter import ControlNetAdapter
 from usimgen.methods.scp_diff.prior import SCPPriorStatistics, load_scp_prior
 
@@ -251,9 +255,14 @@ class SCPDiffAdapter(ControlNetAdapter):
             raise ValueError(
                 f"prior_diffusion_step以下の推論時刻を決定できません: {self.prior_diffusion_step}"
             )
-        actual_timestep = eligible[0]
-        self.actual_prior_timestep = int(actual_timestep.item())
-        return eligible, actual_timestep
+        inference_timestep = eligible[0]
+        training_timestep = inference_timestep.round().to(dtype=torch.long)
+        training_timestep = training_timestep.clamp(
+            min=0,
+            max=self.noise_scheduler.config.num_train_timesteps - 1,
+        )
+        self.actual_prior_timestep = int(training_timestep.item())
+        return eligible, training_timestep
 
     def train_step(self, batch: Batch) -> ScalarMetrics:
         del batch
@@ -303,16 +312,27 @@ class SCPDiffAdapter(ControlNetAdapter):
             if infer_config is None:
                 raise ValueError("SCP-Diffの推論にはinfer設定が必要です")
             sampler = resolve_sampler(self.config.method.name, infer_config.sampler)
-            scheduler = self.noise_scheduler if sampler == "ddpm" else self.ddim_scheduler
-            scheduler.set_timesteps(infer_config.num_inference_steps)
+            scheduler = build_diffusion_scheduler(
+                sampler=sampler,
+                training_scheduler=self.noise_scheduler,
+                solver_order=infer_config.solver_order,
+            )
+            scheduler.set_timesteps(
+                infer_config.num_inference_steps,
+                device=self.device,
+            )
 
             if self.prior_type == "normal":
                 self.actual_prior_timestep = None
-                latents = resolve_initial_noise(
-                    initial_noise,
-                    shape=latent_shape,
-                    device=self.device,
-                    dtype=semantic_map.dtype,
+                latents = (
+                    resolve_initial_noise(
+                        initial_noise,
+                        shape=latent_shape,
+                        device=self.device,
+                        dtype=semantic_map.dtype,
+                        generator=self.inference_generator,
+                    )
+                    * scheduler.init_noise_sigma
                 )
                 inference_timesteps = scheduler.timesteps
             else:
@@ -352,19 +372,14 @@ class SCPDiffAdapter(ControlNetAdapter):
                 timestep_batch = timestep.to(self.device).expand(batch_size)
                 return self.model(current_latents, timestep_batch, semantic_map)
 
-            def _step_noise(
-                noise_pred: torch.Tensor,
-                timestep: torch.Tensor,
-                current_latents: torch.Tensor,
-            ) -> torch.Tensor:
-                return scheduler.step(noise_pred, timestep, current_latents).prev_sample
-
             latents = run_diffusion_sampling(
                 sampler=sampler,
+                scheduler=scheduler,
                 latents=latents,
-                timesteps=inference_timesteps,
                 predict_noise=_predict_noise,
-                step_noise=_step_noise,
+                generator=self.inference_generator,
+                eta=float(infer_config.eta),
+                timesteps=inference_timesteps,
             )
             generated_image = self.autoencoder.decode(latents).clamp(-1.0, 1.0)
             return {"generated_image": generated_image.detach().cpu()}

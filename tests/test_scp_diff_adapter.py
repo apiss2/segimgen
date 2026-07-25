@@ -84,13 +84,22 @@ class _FakeScheduler:
     def __init__(self, timesteps: list[int]) -> None:
         self._configured_timesteps = torch.tensor(timesteps, dtype=torch.long)
         self.timesteps = self._configured_timesteps.clone()
-        self.config = SimpleNamespace(num_train_timesteps=1000)
+        self.config = SimpleNamespace(num_train_timesteps=1000, clip_sample=False)
+        self.init_noise_sigma = 1.0
         self.add_noise_timestep: int | None = None
         self.add_noise_x0: torch.Tensor | None = None
 
-    def set_timesteps(self, steps: int) -> None:
+    def set_timesteps(self, steps: int, device: torch.device | None = None) -> None:
         del steps
-        self.timesteps = self._configured_timesteps.clone()
+        self.timesteps = self._configured_timesteps.to(device=device)
+
+    def scale_model_input(
+        self,
+        sample: torch.Tensor,
+        timestep: torch.Tensor,
+    ) -> torch.Tensor:
+        del timestep
+        return sample
 
     def add_noise(
         self,
@@ -107,8 +116,10 @@ class _FakeScheduler:
         noise_pred: torch.Tensor,
         timestep: torch.Tensor,
         current: torch.Tensor,
+        *,
+        generator: torch.Generator | None = None,
     ) -> SimpleNamespace:
-        del noise_pred, timestep
+        del noise_pred, timestep, generator
         return SimpleNamespace(prev_sample=current)
 
 
@@ -357,18 +368,39 @@ def test_normal_uses_same_initial_state_and_all_timesteps_as_controlnet(
         adapter.model = _RuntimeModel()
         adapter.autoencoder = _RuntimeAutoencoder()
         adapter.noise_scheduler = scheduler
-        adapter.ddim_scheduler = scheduler
+        adapter.inference_generator = None
         adapter.ema = ModuleEMA(decay=0.999, enabled=False)
         adapter.ema_use_for_infer = False
         if name == "scp_diff":
             adapter.prior_type = "normal"
 
-        def _capture_sampling(*, latents, timesteps, _name=name, **kwargs):
+        def _capture_sampling(
+            *,
+            latents,
+            scheduler,
+            timesteps=None,
+            _name=name,
+            **kwargs,
+        ):
             del kwargs
-            captured[_name] = (latents.detach().clone(), timesteps.detach().clone())
+            actual_timesteps = scheduler.timesteps if timesteps is None else timesteps
+            captured[_name] = (
+                latents.detach().clone(),
+                actual_timesteps.detach().clone(),
+            )
             return latents
 
         module = controlnet_adapter if name == "controlnet" else scp_diff_adapter
+
+        def _build_scheduler(*, _scheduler=scheduler, **kwargs):
+            del kwargs
+            return _scheduler
+
+        monkeypatch.setattr(
+            module,
+            "build_diffusion_scheduler",
+            _build_scheduler,
+        )
         monkeypatch.setattr(module, "run_diffusion_sampling", _capture_sampling)
         torch.manual_seed(2026)
         adapter.infer(
@@ -506,6 +538,7 @@ def test_joint_prior_rejects_invalid_category_fallback(tmp_path: Path) -> None:
 
 def test_non_normal_inference_starts_at_resolved_prior_timestep(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     statistics = _statistics()
     adapter = _sampling_adapter(
@@ -519,9 +552,14 @@ def test_non_normal_inference_starts_at_resolved_prior_timestep(
     adapter.model = model
     adapter.autoencoder = _RuntimeAutoencoder()
     adapter.noise_scheduler = scheduler
-    adapter.ddim_scheduler = scheduler
+    adapter.inference_generator = None
     adapter.ema = ModuleEMA(decay=0.999, enabled=False)
     adapter.ema_use_for_infer = False
+    monkeypatch.setattr(
+        scp_diff_adapter,
+        "build_diffusion_scheduler",
+        lambda **kwargs: scheduler,
+    )
 
     adapter.infer(
         {

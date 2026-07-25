@@ -39,7 +39,7 @@ class StandardPairsDataset(Dataset):
         if not image_root.exists() or not mask_root.exists():
             raise FileNotFoundError(f"Dataset directory not found: {image_root} or {mask_root}.")
 
-        self.samples: list[tuple[Path, Path]] = []
+        self.samples: list[tuple[str, Path, Path]] = []
         for image_path in sorted(image_root.rglob("*")):
             if not image_path.is_file() or image_path.suffix.lower() not in self.image_extensions:
                 continue
@@ -54,7 +54,7 @@ class StandardPairsDataset(Dataset):
             mask_name = f"{stem}{self.mask_suffix}{self.mask_file_extension}"
             mask_path = mask_root / relative.parent / mask_name
             if mask_path.exists():
-                self.samples.append((image_path, mask_path))
+                self.samples.append((relative.as_posix(), image_path, mask_path))
 
         if len(self.samples) == 0:
             raise RuntimeError("No valid image-mask pairs found in standard_pairs dataset.")
@@ -116,8 +116,8 @@ class StandardPairsDataset(Dataset):
     def __len__(self) -> int:
         return len(self.samples)
 
-    def __getitem__(self, index: int) -> dict[str, torch.Tensor]:
-        image_path, mask_path = self.samples[index]
+    def __getitem__(self, index: int) -> dict[str, torch.Tensor | str]:
+        sample_id, image_path, mask_path = self.samples[index]
         image = Image.open(image_path).convert(self.image_mode)
         mask = Image.open(mask_path)
 
@@ -138,6 +138,9 @@ class StandardPairsDataset(Dataset):
             "image": image_tensor,
             "mask_index": mask_tensor,
             "semantic_map": semantic_map,
+            "sample_id": sample_id,
+            "image_path": str(image_path.resolve()),
+            "mask_path": str(mask_path.resolve()),
         }
 
 

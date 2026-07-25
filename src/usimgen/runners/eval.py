@@ -1,9 +1,9 @@
 from usimgen.config.schema import ExperimentConfig
-from usimgen.eval.runner import run_all_metrics, save_metrics
+from usimgen.eval.runner import MetricResults, run_all_metrics, save_metrics
 from usimgen.runners._cli import build_common_parser, load_config_from_args
 
 
-def run_eval(config: ExperimentConfig) -> tuple[str, dict[str, float]]:
+def run_eval(config: ExperimentConfig) -> tuple[str, MetricResults]:
     results = run_all_metrics(config)
     metrics_json_path, metrics_csv_path = save_metrics(results, config.eval.output_dir)
     print(f"[eval] metrics saved to {metrics_json_path}")

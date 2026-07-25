@@ -1,13 +1,40 @@
+import math
+from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
 import torch
+from diffusers import (
+    DDIMScheduler,
+    DDPMScheduler,
+    DPMSolverMultistepScheduler,
+    EulerDiscreteScheduler,
+    HeunDiscreteScheduler,
+)
+from pydantic import ValidationError
 
 import usimgen.infer.solvers as solvers
-from usimgen.infer.solvers import resolve_sampler, run_diffusion_sampling, run_flow_sampling
+from usimgen.config.schema import InferConfig
+from usimgen.infer.solvers import (
+    build_diffusion_scheduler,
+    resolve_sampler,
+    run_diffusion_sampling,
+    run_flow_sampling,
+)
+
+
+def _training_scheduler() -> DDPMScheduler:
+    return DDPMScheduler(
+        num_train_timesteps=20,
+        beta_schedule="linear",
+        prediction_type="epsilon",
+        clip_sample=True,
+    )
 
 
 def test_resolve_sampler_uses_method_default() -> None:
     assert resolve_sampler("sdm", None) == "ddpm"
-    assert resolve_sampler("semflow", None) == "ode_euler"
+    assert resolve_sampler("semflow", None) == "euler"
 
 
 def test_resolve_sampler_rejects_unsupported_combo() -> None:
@@ -15,77 +42,241 @@ def test_resolve_sampler_rejects_unsupported_combo() -> None:
         resolve_sampler("semflow", "ddim")
 
 
-def test_run_flow_sampling_euler_and_heun() -> None:
-    initial = torch.zeros(1, 1)
+@pytest.mark.parametrize(
+    ("sampler", "expected_class"),
+    [
+        ("ddpm", DDPMScheduler),
+        ("ddim", DDIMScheduler),
+        ("euler_discrete", EulerDiscreteScheduler),
+        ("heun_discrete", HeunDiscreteScheduler),
+        ("dpmpp_2m", DPMSolverMultistepScheduler),
+    ],
+)
+def test_build_diffusion_scheduler_selects_diffusers_class(
+    sampler: str,
+    expected_class: type,
+) -> None:
+    scheduler = build_diffusion_scheduler(
+        sampler=sampler,
+        training_scheduler=_training_scheduler(),
+    )
 
-    def _velocity_fn(state: torch.Tensor, t: float) -> torch.Tensor:
-        del state, t
-        return torch.ones(1, 1)
+    assert type(scheduler) is expected_class
+    assert scheduler.config.num_train_timesteps == 20
+    assert scheduler.config.prediction_type == "epsilon"
+
+
+def test_build_dpmpp_scheduler_applies_algorithm_and_order() -> None:
+    scheduler = build_diffusion_scheduler(
+        sampler="dpmpp_2m",
+        training_scheduler=_training_scheduler(),
+        solver_order=3,
+    )
+
+    assert scheduler.config.algorithm_type == "dpmsolver++"
+    assert scheduler.config.solver_order == 3
+
+
+@pytest.mark.parametrize("solver_order", [0, 4])
+def test_infer_config_rejects_unsupported_solver_order(solver_order: int) -> None:
+    with pytest.raises(ValidationError):
+        InferConfig(
+            checkpoint_path=Path("dummy.pt"),
+            sampler="dpmpp_2m",
+            solver_order=solver_order,
+        )
+
+
+def test_infer_config_rejects_solver_order_for_other_sampler() -> None:
+    with pytest.raises(ValidationError, match="solver_order"):
+        InferConfig(
+            checkpoint_path=Path("dummy.pt"),
+            sampler="ddpm",
+            solver_order=2,
+        )
+
+
+@pytest.mark.parametrize("sampler", ["ddpm", "euler_discrete", "heun_discrete", "dpmpp_2m"])
+def test_infer_config_rejects_nonzero_eta_for_non_ddim(sampler: str) -> None:
+    with pytest.raises(ValidationError, match="eta"):
+        InferConfig(
+            checkpoint_path=Path("dummy.pt"),
+            sampler=sampler,
+            eta=0.5,
+        )
+
+
+@pytest.mark.parametrize(
+    ("sampler", "accepts_generator"),
+    [
+        ("ddpm", True),
+        ("ddim", True),
+        ("euler_discrete", True),
+        ("heun_discrete", False),
+        ("dpmpp_2m", True),
+    ],
+)
+def test_diffusion_sampling_scales_every_model_input_and_preserves_tensor(
+    sampler: str,
+    accepts_generator: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler = build_diffusion_scheduler(
+        sampler=sampler,
+        training_scheduler=_training_scheduler(),
+    )
+    scheduler.set_timesteps(3, device=torch.device("cpu"))
+    expected_timesteps = scheduler.timesteps.clone()
+    scale_calls: list[torch.Tensor] = []
+    step_calls: list[dict[str, object]] = []
+
+    def _scale_model_input(sample: torch.Tensor, timestep: torch.Tensor) -> torch.Tensor:
+        scale_calls.append(timestep.clone())
+        return sample + 1.0
+
+    def _step(
+        model_output: torch.Tensor,
+        timestep: torch.Tensor,
+        sample: torch.Tensor,
+        **kwargs,
+    ) -> SimpleNamespace:
+        assert torch.equal(model_output, torch.full_like(model_output, 2.0))
+        step_calls.append(kwargs)
+        return SimpleNamespace(prev_sample=sample)
+
+    monkeypatch.setattr(scheduler, "scale_model_input", _scale_model_input)
+    monkeypatch.setattr(scheduler, "step", _step)
+    generator = torch.Generator(device="cpu").manual_seed(123)
+
+    def _predict_noise(model_input: torch.Tensor, timestep: torch.Tensor) -> torch.Tensor:
+        del timestep
+        return model_input * 2.0
+
+    latents = torch.zeros((1, 2, 3, 4), dtype=torch.float32)
+    result = run_diffusion_sampling(
+        sampler=sampler,
+        scheduler=scheduler,
+        latents=latents,
+        predict_noise=_predict_noise,
+        generator=generator,
+        eta=0.25 if sampler == "ddim" else 0.0,
+        show_progress=False,
+    )
+
+    assert result.shape == latents.shape
+    assert result.dtype == latents.dtype
+    assert len(scale_calls) == len(expected_timesteps)
+    assert torch.equal(torch.stack(scale_calls), expected_timesteps)
+    assert len(step_calls) == len(expected_timesteps)
+    assert all(("generator" in call) is accepts_generator for call in step_calls)
+    assert all(("eta" in call) is (sampler == "ddim") for call in step_calls)
+    if sampler == "ddim":
+        assert all(call["eta"] == 0.25 for call in step_calls)
+    else:
+        assert all("eta" not in call for call in step_calls)
+
+
+@pytest.mark.parametrize("sampler", ["euler", "heun"])
+@pytest.mark.parametrize("steps", [0, -1])
+def test_flow_sampling_rejects_invalid_steps(sampler: str, steps: int) -> None:
+    with pytest.raises(ValueError, match="steps"):
+        run_flow_sampling(
+            sampler=sampler,
+            state=torch.zeros(1),
+            steps=steps,
+            velocity_fn=lambda state, time: state + time,
+        )
+
+
+def test_flow_sampling_uses_standard_euler_and_heun_times() -> None:
+    euler_times: list[float] = []
+    heun_times: list[float] = []
+
+    def _euler_velocity(state: torch.Tensor, time: float) -> torch.Tensor:
+        del state
+        euler_times.append(time)
+        return torch.tensor([time])
+
+    def _heun_velocity(state: torch.Tensor, time: float) -> torch.Tensor:
+        del state
+        heun_times.append(time)
+        return torch.tensor([time])
 
     euler = run_flow_sampling(
-        sampler="ode_euler",
-        state=initial.clone(),
-        steps=10,
-        velocity_fn=_velocity_fn,
+        sampler="euler",
+        state=torch.zeros(1),
+        steps=4,
+        velocity_fn=_euler_velocity,
+        show_progress=False,
     )
     heun = run_flow_sampling(
-        sampler="ode_heun",
-        state=initial.clone(),
-        steps=10,
-        velocity_fn=_velocity_fn,
+        sampler="heun",
+        state=torch.zeros(1),
+        steps=4,
+        velocity_fn=_heun_velocity,
+        show_progress=False,
     )
 
-    assert torch.allclose(euler, torch.ones_like(euler), atol=1e-5)
-    assert torch.allclose(heun, torch.ones_like(heun), atol=1e-5)
+    assert euler_times == [0.0, 0.25, 0.5, 0.75]
+    assert heun_times == [0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0]
+    assert euler.item() == pytest.approx(0.375)
+    assert heun.item() == pytest.approx(0.5)
 
 
-def test_run_diffusion_sampling_variants() -> None:
-    latents = torch.zeros(1, 1)
-    timesteps = torch.tensor([3, 2, 1, 0], dtype=torch.long)
+def test_euler_error_decreases_as_steps_increase() -> None:
+    def _velocity(state: torch.Tensor, time: float) -> torch.Tensor:
+        del time
+        return state
 
-    def _predict_noise(current: torch.Tensor, timestep: torch.Tensor) -> torch.Tensor:
-        del timestep
-        return torch.ones_like(current) * 0.5
+    coarse = run_flow_sampling(
+        sampler="euler",
+        state=torch.ones(1, dtype=torch.float64),
+        steps=4,
+        velocity_fn=_velocity,
+        show_progress=False,
+    )
+    fine = run_flow_sampling(
+        sampler="euler",
+        state=torch.ones(1, dtype=torch.float64),
+        steps=32,
+        velocity_fn=_velocity,
+        show_progress=False,
+    )
 
-    def _step_noise(
-        noise: torch.Tensor,
-        timestep: torch.Tensor,
-        current: torch.Tensor,
-    ) -> torch.Tensor:
-        del timestep
-        return current + 0.1 * noise
+    assert abs(fine.item() - math.e) < abs(coarse.item() - math.e)
 
-    out_ddpm = run_diffusion_sampling(
+
+def test_heun_error_is_smaller_than_euler_at_same_step_count() -> None:
+    def _velocity(state: torch.Tensor, time: float) -> torch.Tensor:
+        del time
+        return state
+
+    euler = run_flow_sampling(
+        sampler="euler",
+        state=torch.ones(1, dtype=torch.float64),
+        steps=8,
+        velocity_fn=_velocity,
+        show_progress=False,
+    )
+    heun = run_flow_sampling(
+        sampler="heun",
+        state=torch.ones(1, dtype=torch.float64),
+        steps=8,
+        velocity_fn=_velocity,
+        show_progress=False,
+    )
+
+    assert abs(heun.item() - math.e) < abs(euler.item() - math.e)
+
+
+def test_run_diffusion_sampling_uses_progress_bar(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scheduler = build_diffusion_scheduler(
         sampler="ddpm",
-        latents=latents.clone(),
-        timesteps=timesteps,
-        predict_noise=_predict_noise,
-        step_noise=_step_noise,
+        training_scheduler=_training_scheduler(),
     )
-    out_heun = run_diffusion_sampling(
-        sampler="ode_heun",
-        latents=latents.clone(),
-        timesteps=timesteps,
-        predict_noise=_predict_noise,
-        step_noise=_step_noise,
-    )
-    out_dpmpp = run_diffusion_sampling(
-        sampler="dpmpp_2m",
-        latents=latents.clone(),
-        timesteps=timesteps,
-        predict_noise=_predict_noise,
-        step_noise=_step_noise,
-    )
-
-    assert out_ddpm.shape == latents.shape
-    assert out_heun.shape == latents.shape
-    assert out_dpmpp.shape == latents.shape
-
-
-def test_run_diffusion_sampling_uses_progress_bar(monkeypatch: pytest.MonkeyPatch) -> None:
-    latents = torch.zeros(1, 1)
-    timesteps = torch.tensor([2, 1, 0], dtype=torch.long)
-
+    scheduler.set_timesteps(3, device=torch.device("cpu"))
     calls: list[tuple[str, int]] = []
 
     def _fake_tqdm(iterable, *, total, desc, leave, dynamic_ncols):  # noqa: ANN001
@@ -94,31 +285,25 @@ def test_run_diffusion_sampling_uses_progress_bar(monkeypatch: pytest.MonkeyPatc
         return iterable
 
     monkeypatch.setattr(solvers, "tqdm", _fake_tqdm)
+    monkeypatch.setattr(
+        scheduler,
+        "step",
+        lambda model_output, timestep, sample, **kwargs: SimpleNamespace(prev_sample=sample),
+    )
 
-    def _predict_noise(current: torch.Tensor, timestep: torch.Tensor) -> torch.Tensor:
-        del timestep
-        return torch.ones_like(current)
-
-    def _step_noise(
-        noise: torch.Tensor,
-        timestep: torch.Tensor,
-        current: torch.Tensor,
-    ) -> torch.Tensor:
-        del timestep
-        return current + noise
-
-    _ = run_diffusion_sampling(
+    run_diffusion_sampling(
         sampler="ddpm",
-        latents=latents,
-        timesteps=timesteps,
-        predict_noise=_predict_noise,
-        step_noise=_step_noise,
+        scheduler=scheduler,
+        latents=torch.zeros(1),
+        predict_noise=lambda model_input, timestep: torch.zeros_like(model_input),
     )
 
     assert calls == [("sampling:ddpm", 3)]
 
 
-def test_run_flow_sampling_progress_can_be_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_run_flow_sampling_progress_can_be_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     calls = 0
 
     def _fake_tqdm(iterable, *, total, desc, leave, dynamic_ncols):  # noqa: ANN001
@@ -129,15 +314,11 @@ def test_run_flow_sampling_progress_can_be_disabled(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(solvers, "tqdm", _fake_tqdm)
 
-    def _velocity_fn(state: torch.Tensor, t: float) -> torch.Tensor:
-        del t
-        return torch.ones_like(state)
-
-    _ = run_flow_sampling(
-        sampler="ode_euler",
+    run_flow_sampling(
+        sampler="euler",
         state=torch.zeros(1, 1),
         steps=4,
-        velocity_fn=_velocity_fn,
+        velocity_fn=lambda state, time: torch.ones_like(state),
         show_progress=False,
     )
 

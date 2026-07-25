@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import torch
 
+import usimgen.methods.sdm.adapter as sdm_adapter
 from usimgen.config.schema import (
     DataConfig,
     ExperimentConfig,
@@ -93,7 +94,6 @@ def test_sdm_adapter_enables_clipped_ddim_sampling(tmp_path: Path, monkeypatch) 
     adapter = build_method_adapter(config)
 
     assert adapter.noise_scheduler.config.clip_sample is True
-    assert adapter.ddim_scheduler.config.clip_sample is True
 
     batch = {
         "image": torch.randn(1, 3, 16, 16),
@@ -103,16 +103,27 @@ def test_sdm_adapter_enables_clipped_ddim_sampling(tmp_path: Path, monkeypatch) 
     batch["semantic_map"][:, 1, :, :] = 1.0
 
     captured_calls: list[dict[str, object]] = []
+    captured_schedulers = []
 
     def _fake_step(model_output, timestep, sample, **kwargs):
         captured_calls.append(kwargs)
         return SimpleNamespace(prev_sample=sample)
 
-    monkeypatch.setattr(adapter.ddim_scheduler, "step", _fake_step)
+    original_builder = sdm_adapter.build_diffusion_scheduler
+
+    def _build_scheduler(**kwargs):
+        scheduler = original_builder(**kwargs)
+        captured_schedulers.append(scheduler)
+        monkeypatch.setattr(scheduler, "step", _fake_step)
+        return scheduler
+
+    monkeypatch.setattr(sdm_adapter, "build_diffusion_scheduler", _build_scheduler)
 
     outputs = adapter.infer(batch)
 
     assert outputs["generated_image"].shape == (1, 3, 16, 16)
+    assert len(captured_schedulers) == 1
+    assert captured_schedulers[0].config.clip_sample is True
     assert len(captured_calls) == 2
     assert all(call.get("use_clipped_model_output") is True for call in captured_calls)
     assert all(call.get("eta") == 0.0 for call in captured_calls)

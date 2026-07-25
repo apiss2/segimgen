@@ -1,11 +1,10 @@
 import json
-from collections.abc import Mapping
 from pathlib import Path
 
 import torch
 
 from usimgen.config.schema import ExperimentConfig
-from usimgen.core.interfaces import MethodAdapter
+from usimgen.core.interfaces import MethodAdapter, resolve_batch_size, slice_batch
 from usimgen.data.builder import build_dataloader
 from usimgen.eval.fid import resolve_fid_device
 from usimgen.eval.paired_metrics import SUPPORTED_EVAL_METRICS, PairedMetricAccumulator
@@ -37,27 +36,6 @@ class TrainValidationMonitor:
     def should_run(self, step: int) -> bool:
         return self.enabled and step > 0 and step % self.every == 0
 
-    @staticmethod
-    def _slice_batch(
-        batch: Mapping[str, torch.Tensor],
-        *,
-        num_samples: int,
-    ) -> dict[str, torch.Tensor]:
-        sliced: dict[str, torch.Tensor] = {}
-        for key, value in batch.items():
-            if isinstance(value, torch.Tensor) and value.shape[0] > num_samples:
-                sliced[key] = value[:num_samples]
-            else:
-                sliced[key] = value
-        return sliced
-
-    @staticmethod
-    def _resolve_batch_size(batch: Mapping[str, torch.Tensor]) -> int:
-        for value in batch.values():
-            if isinstance(value, torch.Tensor) and value.ndim > 0:
-                return int(value.shape[0])
-        raise ValueError("validation batch must contain at least one batched tensor")
-
     def _build_dataloader(self):
         return build_dataloader(
             self._config,
@@ -74,7 +52,7 @@ class TrainValidationMonitor:
             if index >= self.num_loss_batches:
                 break
             batch_metrics = adapter.validation_step(batch)
-            batch_size = self._resolve_batch_size(batch)
+            batch_size = resolve_batch_size(batch)
             total_count += batch_size
             for key, value in batch_metrics.items():
                 weighted_sums[key] = weighted_sums.get(key, 0.0) + float(value) * batch_size
@@ -98,13 +76,16 @@ class TrainValidationMonitor:
         for batch in self._build_dataloader():
             if remaining <= 0:
                 break
-            sliced = self._slice_batch(batch, num_samples=remaining)
+            sliced = slice_batch(batch, remaining)
             outputs = adapter.infer(sliced, use_ema=self.use_ema)
             if "generated_image" not in outputs:
                 raise ValueError("infer output must contain key 'generated_image'")
 
             generated = ((outputs["generated_image"] + 1.0) / 2.0).clamp(0.0, 1.0)
-            real = ((sliced["image"] + 1.0) / 2.0).clamp(0.0, 1.0)
+            image = sliced["image"]
+            if not isinstance(image, torch.Tensor):
+                raise TypeError("validation用の画像はテンソルである必要があります")
+            real = ((image + 1.0) / 2.0).clamp(0.0, 1.0)
             accumulator.update(real_batch=real, generated_batch=generated)
             remaining -= int(generated.shape[0])
 

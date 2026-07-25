@@ -205,15 +205,20 @@ def test_symmflow_adapter_uses_continuous_time_and_mask_mode_encoding(
     batch["semantic_map"][:, 2, :, :] = 1.0
 
     adapter.train_step(batch)
+    adapter.model.timesteps.clear()
     adapter.infer(batch)
 
     assert "sample" in adapter.autoencoder.encode_calls
     assert "mode" in adapter.autoencoder.encode_calls
-    assert len(adapter.model.timesteps) >= 2
+    assert len(adapter.model.timesteps) == 20
     for timesteps in adapter.model.timesteps:
         assert torch.is_floating_point(timesteps)
         assert torch.all(timesteps >= 0.0)
         assert torch.all(timesteps <= 1.0)
+    inference_times = [float(timesteps[0].item()) for timesteps in adapter.model.timesteps]
+    assert inference_times[0] == 0.0
+    assert inference_times == sorted(inference_times)
+    assert inference_times[-1] < 1.0
 
 
 def test_symmflow_infer_checkpoint_load_skips_training_state(

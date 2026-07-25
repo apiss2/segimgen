@@ -8,6 +8,7 @@ from PIL import Image
 from usimgen.config.schema import DataConfig, ExperimentConfig, MethodConfig, TrainConfig
 from usimgen.data.adapters import mask_to_onehot
 from usimgen.data.builder import build_dataloader
+from usimgen.data.cityscapes import CityscapesMaskDataset
 from usimgen.data.standard_pairs import StandardPairsDataset
 
 
@@ -49,6 +50,39 @@ def test_standard_pairs_dataset_output_contract(tmp_path: Path) -> None:
     assert sample["semantic_map"].shape == (19, 16, 16)
     assert sample["semantic_map"].dtype == torch.float32
     assert torch.all(sample["semantic_map"][:, 0, 0] == 0.0)
+    assert sample["sample_id"] == "scene/sample.png"
+    assert sample["image_path"] == str(
+        (tmp_path / "images" / "train" / "scene" / "sample.png").resolve()
+    )
+    assert sample["mask_path"] == str(
+        (tmp_path / "masks" / "train" / "scene" / "sample.png").resolve()
+    )
+
+
+def test_cityscapes_dataset_returns_city_sample_id_and_resolved_paths(tmp_path: Path) -> None:
+    city = "berlin"
+    sample_name = "berlin_000000_000001"
+    image_path = tmp_path / "leftImg8bit" / "val" / city / f"{sample_name}_leftImg8bit.png"
+    mask_path = tmp_path / "gtFine" / "val" / city / f"{sample_name}_gtFine_labelTrainIds.png"
+    image_path.parent.mkdir(parents=True)
+    mask_path.parent.mkdir(parents=True)
+    Image.fromarray(np.zeros((8, 8, 3), dtype=np.uint8)).save(image_path)
+    Image.fromarray(np.zeros((8, 8), dtype=np.uint8)).save(mask_path)
+
+    dataset = CityscapesMaskDataset(
+        root_dir=tmp_path,
+        split="val",
+        image_size=8,
+        image_channels=3,
+        num_classes=19,
+        ignore_index=255,
+    )
+
+    sample = dataset[0]
+
+    assert sample["sample_id"] == f"{city}/{sample_name}_leftImg8bit.png"
+    assert sample["image_path"] == str(image_path.resolve())
+    assert sample["mask_path"] == str(mask_path.resolve())
 
 
 def test_standard_pairs_dataset_supports_grayscale_images(tmp_path: Path) -> None:

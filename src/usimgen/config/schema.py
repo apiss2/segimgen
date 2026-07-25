@@ -67,18 +67,28 @@ class TrainConfig(BaseModel):
 class InferConfig(BaseModel):
     checkpoint_path: Path
     output_dir: Path = Path("outputs/infer")
+    overwrite_output: bool = False
     use_ema: bool = True
     seed: int | None = None
-    num_inference_steps: int = 50
+    num_inference_steps: int = Field(default=50, ge=1)
     sampler: str | None = None
-    solver_order: int = 2
+    solver_order: int = Field(default=2, ge=1, le=3)
     eta: float = 0.0
     split: str = "val"
-    num_samples: int = 8
-    batch_size: int = 1
+    num_samples: int = Field(default=8, ge=1)
+    batch_size: int = Field(default=1, ge=1)
     prior_type: Literal["normal", "spatial", "categorical", "spatial_class_joint"] = "normal"
     prior_stats_path: Path | None = None
     prior_diffusion_step: int = Field(default=999, ge=0, le=999)
+
+    @model_validator(mode="after")
+    def validate_sampler_options(self) -> "InferConfig":
+        sampler = self.sampler.lower() if self.sampler is not None else None
+        if self.eta != 0.0 and sampler != "ddim":
+            raise ValueError("etaはDDIMサンプラーでのみ0以外を指定できます")
+        if "solver_order" in self.model_fields_set and sampler != "dpmpp_2m":
+            raise ValueError("solver_orderはDPM-Solver++サンプラーでのみ指定できます")
+        return self
 
 
 class SCPPriorPreparationConfig(BaseModel):

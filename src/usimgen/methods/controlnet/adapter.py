@@ -3,13 +3,18 @@ from pathlib import Path
 
 import torch
 import torch.nn.functional as F
-from diffusers import DDIMScheduler, DDPMScheduler
+from diffusers import DDPMScheduler
 
 from usimgen.config.schema import ExperimentConfig
 from usimgen.core.interfaces import Batch, MethodAdapter, ScalarMetrics
 from usimgen.core.registry import register_method
 from usimgen.infer.noise import resolve_initial_noise
-from usimgen.infer.solvers import resolve_sampler, run_diffusion_sampling
+from usimgen.infer.solvers import (
+    build_diffusion_scheduler,
+    build_inference_generator,
+    resolve_sampler,
+    run_diffusion_sampling,
+)
 from usimgen.methods.common.ema import ModuleEMA
 from usimgen.methods.common.latent_autoencoder import LatentAutoencoder
 from usimgen.methods.common.optimization import TrainOptimizationController
@@ -51,7 +56,7 @@ class ControlNetAdapter(MethodAdapter):
     model: MaskOnlyControlNet = field(init=False)
     image_channels: int = field(default=3, init=False)
     noise_scheduler: DDPMScheduler = field(init=False)
-    ddim_scheduler: DDIMScheduler = field(init=False)
+    inference_generator: torch.Generator | None = field(init=False)
     optimizer: torch.optim.Optimizer = field(init=False)
     global_step: int = field(default=0, init=False)
     latent_channels: int = field(default=4, init=False)
@@ -140,11 +145,9 @@ class ControlNetAdapter(MethodAdapter):
             beta_schedule=noise_schedule,
             prediction_type="epsilon",
         )
-        self.ddim_scheduler = DDIMScheduler(
-            num_train_timesteps=1000,
-            beta_schedule=noise_schedule,
-            prediction_type="epsilon",
-            clip_sample=False,
+        self.inference_generator = build_inference_generator(
+            device=self.device,
+            seed=self.config.infer.seed if self.config.infer is not None else None,
         )
         self._build_training_state()
         self.checkpoint_metadata = {
@@ -309,21 +312,28 @@ class ControlNetAdapter(MethodAdapter):
             latent_height = height // self.vae_scale_factor
             latent_width = width // self.vae_scale_factor
 
-            steps = 50
-            if self.config.infer is not None:
-                steps = self.config.infer.num_inference_steps
+            infer_config = self.config.infer
+            steps = infer_config.num_inference_steps if infer_config is not None else 50
             sampler = resolve_sampler(
                 self.config.method.name,
-                self.config.infer.sampler if self.config.infer is not None else None,
+                infer_config.sampler if infer_config is not None else None,
             )
 
-            scheduler = self.noise_scheduler if sampler == "ddpm" else self.ddim_scheduler
-            scheduler.set_timesteps(steps)
-            latents = resolve_initial_noise(
-                initial_noise,
-                shape=(batch_size, self.latent_channels, latent_height, latent_width),
-                device=self.device,
-                dtype=semantic_map.dtype,
+            scheduler = build_diffusion_scheduler(
+                sampler=sampler,
+                training_scheduler=self.noise_scheduler,
+                solver_order=infer_config.solver_order if infer_config is not None else 2,
+            )
+            scheduler.set_timesteps(steps, device=self.device)
+            latents = (
+                resolve_initial_noise(
+                    initial_noise,
+                    shape=(batch_size, self.latent_channels, latent_height, latent_width),
+                    device=self.device,
+                    dtype=semantic_map.dtype,
+                    generator=self.inference_generator,
+                )
+                * scheduler.init_noise_sigma
             )
 
             def _predict_noise(
@@ -332,19 +342,13 @@ class ControlNetAdapter(MethodAdapter):
                 timestep_batch = timestep.to(self.device).expand(batch_size)
                 return self.model(current_latents, timestep_batch, semantic_map)
 
-            def _step_noise(
-                noise_pred: torch.Tensor,
-                timestep: torch.Tensor,
-                current_latents: torch.Tensor,
-            ) -> torch.Tensor:
-                return scheduler.step(noise_pred, timestep, current_latents).prev_sample
-
             latents = run_diffusion_sampling(
                 sampler=sampler,
+                scheduler=scheduler,
                 latents=latents,
-                timesteps=scheduler.timesteps,
                 predict_noise=_predict_noise,
-                step_noise=_step_noise,
+                generator=self.inference_generator,
+                eta=float(infer_config.eta) if infer_config is not None else 0.0,
             )
 
             generated_image = self.autoencoder.decode(latents).clamp(-1.0, 1.0)

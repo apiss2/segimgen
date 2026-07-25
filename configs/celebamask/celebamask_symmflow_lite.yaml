@@ -61,7 +61,7 @@ infer:
   split: val
   num_samples: 8
   num_inference_steps: 10
-  sampler: ode_euler
+  sampler: euler
   batch_size: 8
 
 eval:

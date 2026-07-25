@@ -1,20 +1,33 @@
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 import torch
+from diffusers import (
+    DDIMScheduler,
+    DDPMScheduler,
+    DPMSolverMultistepScheduler,
+    EulerDiscreteScheduler,
+    HeunDiscreteScheduler,
+)
 from tqdm.auto import tqdm
 
 DiffusionPredictFn = Callable[[torch.Tensor, torch.Tensor], torch.Tensor]
-DiffusionStepFn = Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor]
 FlowVelocityFn = Callable[[torch.Tensor, float], torch.Tensor]
+type DiffusionScheduler = (
+    DDPMScheduler
+    | DDIMScheduler
+    | EulerDiscreteScheduler
+    | HeunDiscreteScheduler
+    | DPMSolverMultistepScheduler
+)
 
 SUPPORTED_SAMPLERS_BY_METHOD: dict[str, tuple[str, ...]] = {
-    "sdm": ("ddpm", "ddim", "ode_euler", "ode_heun", "dpmpp_2m"),
-    "scdm": ("ddpm", "ddim", "ode_euler", "ode_heun", "dpmpp_2m"),
-    "controlnet": ("ddpm", "ddim", "ode_euler", "ode_heun", "dpmpp_2m"),
-    "scp_diff": ("ddpm", "ddim", "ode_euler", "ode_heun", "dpmpp_2m"),
-    "semflow": ("ode_euler", "ode_heun"),
-    "symmflow": ("ode_euler", "ode_heun"),
-    "symmflow_lite": ("ode_euler", "ode_heun"),
+    "sdm": ("ddpm", "ddim", "euler_discrete", "heun_discrete", "dpmpp_2m"),
+    "scdm": ("ddpm", "ddim", "euler_discrete", "heun_discrete", "dpmpp_2m"),
+    "controlnet": ("ddpm", "ddim", "euler_discrete", "heun_discrete", "dpmpp_2m"),
+    "scp_diff": ("ddpm", "ddim", "euler_discrete", "heun_discrete", "dpmpp_2m"),
+    "semflow": ("euler", "heun"),
+    "symmflow": ("euler", "heun"),
+    "symmflow_lite": ("euler", "heun"),
 }
 
 DEFAULT_SAMPLER_BY_METHOD: dict[str, str] = {
@@ -22,19 +35,27 @@ DEFAULT_SAMPLER_BY_METHOD: dict[str, str] = {
     "scdm": "ddpm",
     "controlnet": "ddpm",
     "scp_diff": "ddpm",
-    "semflow": "ode_euler",
-    "symmflow": "ode_euler",
-    "symmflow_lite": "ode_euler",
+    "semflow": "euler",
+    "symmflow": "euler",
+    "symmflow_lite": "euler",
+}
+
+_DIFFUSION_SCHEDULER_CLASSES = {
+    "ddpm": DDPMScheduler,
+    "ddim": DDIMScheduler,
+    "euler_discrete": EulerDiscreteScheduler,
+    "heun_discrete": HeunDiscreteScheduler,
+    "dpmpp_2m": DPMSolverMultistepScheduler,
 }
 
 
 def _with_progress(
     *,
     sampler: str,
-    iterable,
+    iterable: Iterable,
     total: int,
     enabled: bool,
-):
+) -> Iterable:
     if not enabled:
         return iterable
     return tqdm(
@@ -60,68 +81,96 @@ def resolve_sampler(method_name: str, sampler: str | None) -> str:
     return normalized
 
 
+def build_diffusion_scheduler(
+    *,
+    sampler: str,
+    training_scheduler: DDPMScheduler,
+    solver_order: int = 2,
+) -> DiffusionScheduler:
+    """学習用スケジューラの設定から推論用スケジューラを構築する。"""
+    if sampler not in _DIFFUSION_SCHEDULER_CLASSES:
+        raise ValueError(f"Unsupported diffusion sampler: {sampler}")
+
+    scheduler_class = _DIFFUSION_SCHEDULER_CLASSES[sampler]
+    if sampler == "dpmpp_2m":
+        if not 1 <= solver_order <= 3:
+            raise ValueError("solver_orderは1以上3以下で指定してください")
+        return scheduler_class.from_config(
+            training_scheduler.config,
+            algorithm_type="dpmsolver++",
+            solver_order=solver_order,
+        )
+    return scheduler_class.from_config(training_scheduler.config)
+
+
+def build_inference_generator(
+    *,
+    device: torch.device,
+    seed: int | None,
+) -> torch.Generator | None:
+    if seed is None:
+        return None
+    return torch.Generator(device=device).manual_seed(seed)
+
+
 def run_diffusion_sampling(
     *,
     sampler: str,
+    scheduler: DiffusionScheduler,
     latents: torch.Tensor,
-    timesteps: torch.Tensor,
     predict_noise: DiffusionPredictFn,
-    step_noise: DiffusionStepFn,
+    generator: torch.Generator | None = None,
+    eta: float = 0.0,
+    timesteps: torch.Tensor | None = None,
     show_progress: bool = True,
 ) -> torch.Tensor:
-    total = len(timesteps)
+    """Diffusersスケジューラの規約に従って拡散サンプリングを実行する。"""
+    inference_timesteps = scheduler.timesteps if timesteps is None else timesteps
+    state = latents
+    for timestep in _with_progress(
+        sampler=sampler,
+        iterable=inference_timesteps,
+        total=len(inference_timesteps),
+        enabled=show_progress,
+    ):
+        model_input = scheduler.scale_model_input(state, timestep)
+        noise = predict_noise(model_input, timestep)
 
-    if sampler in {"ddpm", "ddim", "ode_euler"}:
-        state = latents
-        for timestep in _with_progress(
-            sampler=sampler,
-            iterable=timesteps,
-            total=total,
-            enabled=show_progress,
-        ):
-            noise = predict_noise(state, timestep)
-            state = step_noise(noise, timestep, state)
-        return state
-
-    if sampler == "ode_heun":
-        state = latents
-        loop = enumerate(timesteps)
-        for index, timestep in _with_progress(
-            sampler=sampler,
-            iterable=loop,
-            total=total,
-            enabled=show_progress,
-        ):
-            noise_start = predict_noise(state, timestep)
-            if index >= len(timesteps) - 1:
-                noise_avg = noise_start
-            else:
-                next_timestep = timesteps[index + 1]
-                predictor = step_noise(noise_start, timestep, state)
-                noise_end = predict_noise(predictor, next_timestep)
-                noise_avg = 0.5 * (noise_start + noise_end)
-            state = step_noise(noise_avg, timestep, state)
-        return state
-
-    if sampler == "dpmpp_2m":
-        state = latents
-        previous_noise: torch.Tensor | None = None
-        for timestep in _with_progress(
-            sampler=sampler,
-            iterable=timesteps,
-            total=total,
-            enabled=show_progress,
-        ):
-            noise = predict_noise(state, timestep)
-            if previous_noise is None:
-                mixed_noise = noise
-            else:
-                mixed_noise = 0.5 * (3.0 * noise - previous_noise)
-            state = step_noise(mixed_noise, timestep, state)
-            previous_noise = noise
-        return state
-
-    raise ValueError(f"Unsupported diffusion sampler: {sampler}")
+        if sampler == "ddpm":
+            state = scheduler.step(
+                noise,
+                timestep,
+                state,
+                generator=generator,
+            ).prev_sample
+        elif sampler == "ddim":
+            state = scheduler.step(
+                noise,
+                timestep,
+                state,
+                eta=eta,
+                use_clipped_model_output=bool(scheduler.config.clip_sample),
+                generator=generator,
+            ).prev_sample
+        elif sampler == "euler_discrete":
+            state = scheduler.step(
+                noise,
+                timestep,
+                state,
+                generator=generator,
+            ).prev_sample
+        elif sampler == "heun_discrete":
+            state = scheduler.step(noise, timestep, state).prev_sample
+        elif sampler == "dpmpp_2m":
+            state = scheduler.step(
+                noise,
+                timestep,
+                state,
+                generator=generator,
+            ).prev_sample
+        else:
+            raise ValueError(f"Unsupported diffusion sampler: {sampler}")
+    return state
 
 
 def run_flow_sampling(
@@ -132,7 +181,11 @@ def run_flow_sampling(
     velocity_fn: FlowVelocityFn,
     show_progress: bool = True,
 ) -> torch.Tensor:
-    dt = 1.0 / max(steps, 1)
+    """学習時と同じ向きで t=0 から t=1 までFlow ODEを積分する。"""
+    if steps < 1:
+        raise ValueError("stepsは1以上で指定してください")
+
+    dt = 1.0 / steps
     index_iter = _with_progress(
         sampler=sampler,
         iterable=range(steps),
@@ -140,21 +193,21 @@ def run_flow_sampling(
         enabled=show_progress,
     )
 
-    if sampler == "ode_euler":
+    if sampler == "euler":
         current = state
         for index in index_iter:
-            time_value = min((index + 0.5) / max(steps, 1), 1.0)
+            time_value = index / steps
             velocity = velocity_fn(current, time_value)
             current = current + dt * velocity
         return current
 
-    if sampler == "ode_heun":
+    if sampler == "heun":
         current = state
         for index in index_iter:
-            time_start = min((index + 0.5) / max(steps, 1), 1.0)
+            time_start = index / steps
             velocity_start = velocity_fn(current, time_start)
             predictor = current + dt * velocity_start
-            time_end = min((index + 1.0) / max(steps, 1), 1.0)
+            time_end = (index + 1) / steps
             velocity_end = velocity_fn(predictor, time_end)
             current = current + dt * 0.5 * (velocity_start + velocity_end)
         return current

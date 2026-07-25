@@ -5,7 +5,13 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from usimgen.config.schema import DataConfig, ExperimentConfig, MethodConfig, TrainConfig
+from usimgen.config.schema import (
+    DataConfig,
+    ExperimentConfig,
+    InferConfig,
+    MethodConfig,
+    TrainConfig,
+)
 from usimgen.core.experiment import build_method_adapter
 from usimgen.methods.semflow import adapter as semflow_adapter
 
@@ -122,3 +128,29 @@ def test_semflow_adapter_rejects_initial_noise(tmp_path: Path, monkeypatch) -> N
 
     with pytest.raises(ValueError, match="マスク潜在表現を初期状態"):
         adapter.infer(batch, initial_noise=torch.zeros(1, 4, 8, 8))
+
+
+def test_semflow_inference_advances_from_zero_to_one(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(semflow_adapter, "LatentAutoencoder", _DummyLatentAutoencoder)
+    config = _build_config(tmp_path)
+    config.infer = InferConfig(
+        checkpoint_path=tmp_path / "dummy.pt",
+        sampler="heun",
+        num_inference_steps=4,
+    )
+    adapter = build_method_adapter(config)
+    seen_timesteps: list[int] = []
+
+    def _predict_velocity(
+        state: torch.Tensor,
+        timesteps: torch.Tensor,
+        semantic_map: torch.Tensor,
+    ) -> torch.Tensor:
+        del semantic_map
+        seen_timesteps.append(int(timesteps[0].item()))
+        return torch.zeros_like(state)
+
+    monkeypatch.setattr(adapter.model, "forward", _predict_velocity)
+    adapter.infer({"semantic_map": torch.zeros(1, 4, 64, 64)})
+
+    assert seen_timesteps == [0, 249, 249, 499, 499, 749, 749, 999]
