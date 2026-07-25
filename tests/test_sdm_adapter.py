@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import torch
 
 import usimgen.methods.sdm.adapter as sdm_adapter
+from tests.execution_helpers import build_cpu_execution_context
 from usimgen.config.schema import (
     DataConfig,
     ExperimentConfig,
@@ -50,7 +51,7 @@ def _build_config(tmp_path: Path, *, image_channels: int = 3) -> ExperimentConfi
 
 def test_sdm_adapter_train_and_infer_contract(tmp_path: Path) -> None:
     config = _build_config(tmp_path)
-    adapter = build_method_adapter(config)
+    adapter = build_method_adapter(config, build_cpu_execution_context())
 
     batch = {
         "image": torch.randn(1, 3, 16, 16),
@@ -59,7 +60,7 @@ def test_sdm_adapter_train_and_infer_contract(tmp_path: Path) -> None:
     }
     batch["semantic_map"][:, 1, :, :] = 1.0
 
-    metrics = adapter.train_step(batch)
+    metrics = adapter.train_step(batch).metrics
     assert "loss" in metrics
     assert isinstance(metrics["loss"], float)
 
@@ -69,6 +70,27 @@ def test_sdm_adapter_train_and_infer_contract(tmp_path: Path) -> None:
     generated = outputs["generated_image"]
     assert generated.shape == (1, 3, 16, 16)
     assert generated.dtype == torch.float32
+
+
+def test_sdm_adapter_updates_ema_only_after_optimizer_step(tmp_path: Path, monkeypatch) -> None:
+    config = _build_config(tmp_path)
+    config.train.gradient_accumulation_steps = 2
+    config.method.params["ema_enabled"] = True
+    adapter = build_method_adapter(config, build_cpu_execution_context())
+    update_calls: list[torch.nn.Module] = []
+    monkeypatch.setattr(adapter.ema, "update", update_calls.append)
+    batch = {
+        "image": torch.randn(1, 3, 16, 16),
+        "mask_index": torch.zeros(1, 16, 16, dtype=torch.int64),
+        "semantic_map": torch.zeros(1, 4, 16, 16),
+    }
+
+    first_result = adapter.train_step(batch)
+    second_result = adapter.train_step(batch)
+
+    assert first_result.did_optimizer_step is False
+    assert second_result.did_optimizer_step is True
+    assert update_calls == [adapter.model]
 
 
 def test_spatial_self_attention_handles_non_contiguous_tensor() -> None:
@@ -91,7 +113,7 @@ def test_sdm_adapter_enables_clipped_ddim_sampling(tmp_path: Path, monkeypatch) 
         num_inference_steps=2,
         eta=0.0,
     )
-    adapter = build_method_adapter(config)
+    adapter = build_method_adapter(config, build_cpu_execution_context())
 
     assert adapter.noise_scheduler.config.clip_sample is True
 
@@ -138,7 +160,7 @@ def test_sdm_adapter_infer_does_not_apply_condition_drop(tmp_path: Path, monkeyp
         num_inference_steps=2,
         eta=0.0,
     )
-    adapter = build_method_adapter(config)
+    adapter = build_method_adapter(config, build_cpu_execution_context())
 
     batch = {
         "image": torch.randn(1, 3, 16, 16),
@@ -166,7 +188,7 @@ def test_sdm_adapter_infer_does_not_apply_condition_drop(tmp_path: Path, monkeyp
 
 def test_sdm_adapter_supports_grayscale_images(tmp_path: Path) -> None:
     config = _build_config(tmp_path, image_channels=1)
-    adapter = build_method_adapter(config)
+    adapter = build_method_adapter(config, build_cpu_execution_context())
 
     batch = {
         "image": torch.randn(1, 1, 16, 16),
@@ -175,7 +197,7 @@ def test_sdm_adapter_supports_grayscale_images(tmp_path: Path) -> None:
     }
     batch["semantic_map"][:, 1, :, :] = 1.0
 
-    metrics = adapter.train_step(batch)
+    metrics = adapter.train_step(batch).metrics
     outputs = adapter.infer(batch)
 
     assert "loss" in metrics

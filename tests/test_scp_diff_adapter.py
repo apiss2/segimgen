@@ -8,6 +8,7 @@ import torch.nn.functional as F
 from diffusers import UNet2DConditionModel
 from pydantic import ValidationError
 
+from tests.execution_helpers import build_cpu_execution_context
 from usimgen.config.schema import (
     DataConfig,
     ExperimentConfig,
@@ -259,13 +260,15 @@ def _sampling_adapter(
     statistics: SCPPriorStatistics,
     prior_diffusion_step: int = 999,
 ) -> scp_diff_adapter.SCPDiffAdapter:
+    config = _config(
+        tmp_path,
+        prior_type=prior_type,
+        prior_stats_path=tmp_path / "prior",
+        prior_diffusion_step=prior_diffusion_step,
+    )
     adapter = scp_diff_adapter.SCPDiffAdapter(
-        config=_config(
-            tmp_path,
-            prior_type=prior_type,
-            prior_stats_path=tmp_path / "prior",
-            prior_diffusion_step=prior_diffusion_step,
-        )
+        config=config,
+        execution_context=build_cpu_execution_context(seed=config.infer.seed),
     )
     adapter.device = torch.device("cpu")
     adapter.latent_channels = 2
@@ -309,17 +312,18 @@ def test_scp_diff_loads_controlnet_checkpoint_without_training_state(
             tmp_path,
             method_name="controlnet",
             method_params=params,
-        )
+        ),
+        build_cpu_execution_context(seed=123),
     )
     checkpoint_path = tmp_path / "controlnet.pt"
-    controlnet.global_step = 17
     controlnet.save_checkpoint(str(checkpoint_path))
 
     scp_diff = build_method_adapter(
         _config(
             tmp_path,
             method_params=params,
-        )
+        ),
+        build_cpu_execution_context(seed=123),
     )
     scp_diff.load_checkpoint(str(checkpoint_path))
 
@@ -327,7 +331,6 @@ def test_scp_diff_loads_controlnet_checkpoint_without_training_state(
     assert not hasattr(scp_diff, "optimizer")
     assert not hasattr(scp_diff, "optimization")
     assert not hasattr(scp_diff, "class_prior_embedding")
-    assert scp_diff.global_step == 17
     for expected, actual in zip(
         controlnet.model.controlnet.parameters(),
         scp_diff.model.controlnet.parameters(),
@@ -341,12 +344,15 @@ def test_scp_diff_loads_controlnet_checkpoint_without_training_state(
 
 
 def test_scp_diff_rejects_non_controlnet_checkpoint(tmp_path: Path) -> None:
-    adapter = scp_diff_adapter.SCPDiffAdapter(config=_config(tmp_path))
+    adapter = scp_diff_adapter.SCPDiffAdapter(
+        config=_config(tmp_path),
+        execution_context=build_cpu_execution_context(seed=123),
+    )
     adapter.checkpoint_metadata = {}
     checkpoint_path = tmp_path / "scp_diff.pt"
     torch.save({"method": "scp_diff"}, checkpoint_path)
 
-    with pytest.raises(ValueError, match="method=controlnet"):
+    with pytest.raises(ValueError, match="必須項目"):
         adapter.load_checkpoint(str(checkpoint_path))
 
 
@@ -355,9 +361,13 @@ def test_normal_uses_same_initial_state_and_all_timesteps_as_controlnet(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     controlnet = controlnet_adapter.ControlNetAdapter(
-        config=_config(tmp_path, method_name="controlnet")
+        config=_config(tmp_path, method_name="controlnet"),
+        execution_context=build_cpu_execution_context(seed=123),
     )
-    scp_diff = scp_diff_adapter.SCPDiffAdapter(config=_config(tmp_path))
+    scp_diff = scp_diff_adapter.SCPDiffAdapter(
+        config=_config(tmp_path),
+        execution_context=build_cpu_execution_context(seed=123),
+    )
     captured: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
 
     for name, adapter in (("controlnet", controlnet), ("scp_diff", scp_diff)):
@@ -618,13 +628,15 @@ def test_prior_statistics_file_missing_and_shape_mismatch_raise(
     resolved_path = tmp_path / prior_stats_path
     if prior_stats_path.name == "shape_mismatch":
         save_scp_prior(_disk_statistics(), resolved_path)
+    config = _config(
+        tmp_path,
+        prior_type=prior_type,
+        prior_stats_path=resolved_path,
+        image_size=64,
+    )
     adapter = scp_diff_adapter.SCPDiffAdapter(
-        config=_config(
-            tmp_path,
-            prior_type=prior_type,
-            prior_stats_path=resolved_path,
-            image_size=64,
-        )
+        config=config,
+        execution_context=build_cpu_execution_context(seed=config.infer.seed),
     )
     adapter.latent_channels = 2
     adapter.vae_scale_factor = 8

@@ -1,13 +1,12 @@
 import json
-import random
 import shutil
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-import numpy as np
 import torch
 from torchvision.transforms import functional as TF
 
 from usimgen.config.schema import ExperimentConfig
+from usimgen.core.execution import ExecutionContext, resolve_execution_device
 from usimgen.core.experiment import build_method_adapter
 from usimgen.core.interfaces import Batch, slice_batch
 from usimgen.data.builder import build_dataloader
@@ -16,17 +15,6 @@ from usimgen.runners._cli import build_common_parser, load_config_from_args
 
 _MANIFEST_FILENAME = "manifest.jsonl"
 _MANIFEST_TEMP_FILENAME = ".manifest.jsonl.tmp"
-
-
-def _seed_inference(seed: int | None) -> None:
-    if seed is None:
-        return
-
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
 
 
 def _contains_path(directory: Path, target: Path) -> bool:
@@ -103,7 +91,9 @@ def _get_string_metadata(batch: Batch, key: str) -> list[str]:
 
 def _save_generated_image(image: torch.Tensor, output_path: Path) -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    normalized = ((image.detach().cpu() + 1.0) / 2.0).clamp(0.0, 1.0)
+    normalized = ((image.detach().to(device="cpu", dtype=torch.float32) + 1.0) / 2.0).clamp(
+        0.0, 1.0
+    )
     TF.to_pil_image(normalized).save(output_path)
 
 
@@ -141,6 +131,11 @@ def run_infer(config: ExperimentConfig) -> int:
         raise FileNotFoundError(f"推論チェックポイントが見つかりません: {checkpoint_path}")
 
     sampler = resolve_sampler(config.method.name, config.infer.sampler)
+    execution_context = ExecutionContext.create(
+        device=resolve_execution_device(),
+        mixed_precision=config.train.mixed_precision,
+        seed=config.infer.seed,
+    )
     output_dir = _prepare_output_directory(
         config.infer.output_dir,
         overwrite=config.infer.overwrite_output,
@@ -152,7 +147,7 @@ def run_infer(config: ExperimentConfig) -> int:
         ),
     )
 
-    _seed_inference(config.infer.seed)
+    execution_context.seed_all(config.infer.seed)
     dataloader = build_dataloader(
         config,
         split=config.infer.split,
@@ -161,7 +156,7 @@ def run_infer(config: ExperimentConfig) -> int:
         shuffle_override=False,
         drop_last_override=False,
     )
-    adapter = build_method_adapter(config)
+    adapter = build_method_adapter(config, execution_context)
     adapter.load_checkpoint(str(checkpoint_path), load_training_state=False)
 
     manifest_path = output_dir / _MANIFEST_FILENAME

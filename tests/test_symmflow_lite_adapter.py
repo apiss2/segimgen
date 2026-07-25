@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import torch
 import torch.nn.functional as F
 
+from tests.execution_helpers import build_cpu_execution_context
 from usimgen.config.schema import DataConfig, ExperimentConfig, MethodConfig, TrainConfig
 from usimgen.core.experiment import build_method_adapter
 from usimgen.methods.symmflow_lite import adapter as symmflow_lite_adapter
@@ -46,7 +47,13 @@ class _DummyLatentAutoencoder(torch.nn.Module):
     def encode(self, image: torch.Tensor) -> torch.Tensor:
         return self.encode_sample(image)
 
-    def encode_sample(self, image: torch.Tensor) -> torch.Tensor:
+    def encode_sample(
+        self,
+        image: torch.Tensor,
+        *,
+        generator: torch.Generator | None = None,
+    ) -> torch.Tensor:
+        del generator
         self.encode_calls.append("sample")
         return self._encode_impl(image)
 
@@ -159,7 +166,7 @@ def test_symmflow_lite_adapter_train_and_infer_contract(tmp_path: Path, monkeypa
     monkeypatch.setattr(symmflow_lite_adapter, "LatentAutoencoder", _DummyLatentAutoencoder)
 
     config = _build_config(tmp_path)
-    adapter = build_method_adapter(config)
+    adapter = build_method_adapter(config, build_cpu_execution_context())
 
     assert adapter.model.unet.__class__.__name__ == "UNet2DModel"
     assert "CrossAttnDownBlock2D" not in adapter.model.unet.config.down_block_types
@@ -175,7 +182,7 @@ def test_symmflow_lite_adapter_train_and_infer_contract(tmp_path: Path, monkeypa
     }
     batch["semantic_map"][:, 1, :, :] = 1.0
 
-    metrics = adapter.train_step(batch)
+    metrics = adapter.train_step(batch).metrics
     assert "loss" in metrics
     assert isinstance(metrics["loss"], float)
 
@@ -194,7 +201,7 @@ def test_symmflow_lite_adapter_uses_continuous_time_and_mask_mode_encoding(
     monkeypatch.setattr(symmflow_lite_adapter, "SymmFlowUNet", _SpySymmFlowLiteUNet)
 
     config = _build_config(tmp_path)
-    adapter = build_method_adapter(config)
+    adapter = build_method_adapter(config, build_cpu_execution_context())
 
     batch = {
         "image": torch.randn(1, 3, 64, 64),
@@ -225,7 +232,7 @@ def test_symmflow_lite_adapter_rejects_deprecated_method_params(tmp_path: Path) 
     config.method.params["model_channels"] = 64
 
     try:
-        build_method_adapter(config)
+        build_method_adapter(config, build_cpu_execution_context())
     except ValueError as exc:
         message = str(exc)
     else:

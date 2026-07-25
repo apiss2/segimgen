@@ -103,9 +103,15 @@ class TrainValidationMonitor:
 
         cpu_rng_state = torch.random.get_rng_state()
         cuda_rng_state = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
+        execution_context = getattr(adapter, "execution_context", None)
+        execution_rng_state = (
+            execution_context.generator.get_state() if execution_context is not None else None
+        )
         torch.manual_seed(self.seed)
         if torch.cuda.is_available():
             torch.cuda.manual_seed_all(self.seed)
+        if execution_context is not None:
+            execution_context.generator.manual_seed(self.seed)
 
         try:
             metrics = self._compute_loss_metrics(adapter)
@@ -114,6 +120,8 @@ class TrainValidationMonitor:
             torch.random.set_rng_state(cpu_rng_state)
             if cuda_rng_state is not None:
                 torch.cuda.set_rng_state_all(cuda_rng_state)
+            if execution_rng_state is not None:
+                execution_context.generator.set_state(execution_rng_state)
 
         self._save_metrics(step=step, metrics=metrics)
         return metrics

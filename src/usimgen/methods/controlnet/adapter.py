@@ -1,17 +1,19 @@
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import torch
 import torch.nn.functional as F
 from diffusers import DDPMScheduler
 
 from usimgen.config.schema import ExperimentConfig
-from usimgen.core.interfaces import Batch, MethodAdapter, ScalarMetrics
+from usimgen.core.execution import ExecutionContext
+from usimgen.core.interfaces import Batch, MethodAdapter, ScalarMetrics, TrainStepResult
 from usimgen.core.registry import register_method
 from usimgen.infer.noise import resolve_initial_noise
 from usimgen.infer.solvers import (
     build_diffusion_scheduler,
-    build_inference_generator,
     resolve_sampler,
     run_diffusion_sampling,
 )
@@ -51,14 +53,13 @@ _DEPRECATED_METHOD_PARAMS = {
 @dataclass
 class ControlNetAdapter(MethodAdapter):
     config: ExperimentConfig
+    execution_context: ExecutionContext
     device: torch.device = field(init=False)
     autoencoder: LatentAutoencoder = field(init=False)
     model: MaskOnlyControlNet = field(init=False)
     image_channels: int = field(default=3, init=False)
     noise_scheduler: DDPMScheduler = field(init=False)
-    inference_generator: torch.Generator | None = field(init=False)
     optimizer: torch.optim.Optimizer = field(init=False)
-    global_step: int = field(default=0, init=False)
     latent_channels: int = field(default=4, init=False)
     vae_scale_factor: int = field(default=8, init=False)
     freeze_vae: bool = field(default=True, init=False)
@@ -69,7 +70,7 @@ class ControlNetAdapter(MethodAdapter):
     checkpoint_metadata: dict[str, object] = field(init=False)
 
     def build(self) -> None:
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.device = self.execution_context.device
         self._validate_method_params()
 
         num_classes = self.config.data.num_classes
@@ -145,10 +146,6 @@ class ControlNetAdapter(MethodAdapter):
             beta_schedule=noise_schedule,
             prediction_type="epsilon",
         )
-        self.inference_generator = build_inference_generator(
-            device=self.device,
-            seed=self.config.infer.seed if self.config.infer is not None else None,
-        )
         self._build_training_state()
         self.checkpoint_metadata = {
             "base_unet": self.model.base_unet_metadata,
@@ -174,9 +171,9 @@ class ControlNetAdapter(MethodAdapter):
         ]
         self.optimizer = torch.optim.AdamW(trainable_params, lr=self.config.train.learning_rate)
         self.optimization = TrainOptimizationController(
-            model=self.model.controlnet,
             optimizer=self.optimizer,
             train_config=self.config.train,
+            execution_context=self.execution_context,
         )
 
     def _validate_method_params(self) -> None:
@@ -236,37 +233,44 @@ class ControlNetAdapter(MethodAdapter):
             raise ValueError("VAE configから空間縮小率を取得できません")
         return 2 ** (len(block_out_channels) - 1)
 
-    def train_step(self, batch: Batch) -> ScalarMetrics:
+    def train_step(self, batch: Batch) -> TrainStepResult:
         self.model.train()
         self.autoencoder.eval()
         image = batch["image"].to(self.device)
         semantic_map = batch["semantic_map"].to(self.device)
-        with torch.no_grad():
-            latents = self.autoencoder.encode(image)
+        with self.execution_context.autocast():
+            with torch.no_grad():
+                latents = self.autoencoder.encode(
+                    image,
+                    generator=self.execution_context.generator,
+                )
 
-        noise = torch.randn_like(latents)
-        timesteps = torch.randint(
-            low=0,
-            high=self.noise_scheduler.config.num_train_timesteps,
-            size=(latents.shape[0],),
-            device=self.device,
-            dtype=torch.long,
+            noise = torch.randn(
+                latents.shape,
+                device=latents.device,
+                dtype=latents.dtype,
+                generator=self.execution_context.generator,
+            )
+            timesteps = torch.randint(
+                low=0,
+                high=self.noise_scheduler.config.num_train_timesteps,
+                size=(latents.shape[0],),
+                device=self.device,
+                dtype=torch.long,
+                generator=self.execution_context.generator,
+            )
+            noisy_latents = self.noise_scheduler.add_noise(latents, noise, timesteps)
+            noise_pred = self.model(noisy_latents, timesteps, semantic_map)
+            loss = F.mse_loss(noise_pred, noise)
+
+        result = self.optimization.backward_step(
+            loss,
+            metrics={"loss": self.execution_context.metric_value(loss)},
+            sample_count=int(image.shape[0]),
         )
-
-        noisy_latents = self.noise_scheduler.add_noise(latents, noise, timesteps)
-        noise_pred = self.model(noisy_latents, timesteps, semantic_map)
-
-        loss = F.mse_loss(noise_pred, noise)
-
-        force_step = self.global_step + 1 >= self.config.train.max_steps
-        did_step = self.optimization.backward_step(loss, force_step=force_step)
-        if did_step:
+        if result.did_optimizer_step:
             self.ema.update(self.model.controlnet)
-        self.global_step += 1
-        return {
-            "loss": float(loss.detach().cpu().item()),
-            "lr": self.optimization.get_lr(),
-        }
+        return result
 
     @torch.inference_mode()
     def validation_step(self, batch: Batch) -> ScalarMetrics:
@@ -274,21 +278,29 @@ class ControlNetAdapter(MethodAdapter):
         self.autoencoder.eval()
         image = batch["image"].to(self.device)
         semantic_map = batch["semantic_map"].to(self.device)
-        latents = self.autoencoder.encode(image)
-
-        noise = torch.randn_like(latents)
-        timesteps = torch.randint(
-            low=0,
-            high=self.noise_scheduler.config.num_train_timesteps,
-            size=(latents.shape[0],),
-            device=self.device,
-            dtype=torch.long,
-        )
-
-        noisy_latents = self.noise_scheduler.add_noise(latents, noise, timesteps)
-        noise_pred = self.model(noisy_latents, timesteps, semantic_map)
-        loss = F.mse_loss(noise_pred, noise)
-        return {"loss": float(loss.detach().cpu().item())}
+        with self.execution_context.autocast():
+            latents = self.autoencoder.encode(
+                image,
+                generator=self.execution_context.generator,
+            )
+            noise = torch.randn(
+                latents.shape,
+                device=latents.device,
+                dtype=latents.dtype,
+                generator=self.execution_context.generator,
+            )
+            timesteps = torch.randint(
+                low=0,
+                high=self.noise_scheduler.config.num_train_timesteps,
+                size=(latents.shape[0],),
+                device=self.device,
+                dtype=torch.long,
+                generator=self.execution_context.generator,
+            )
+            noisy_latents = self.noise_scheduler.add_noise(latents, noise, timesteps)
+            noise_pred = self.model(noisy_latents, timesteps, semantic_map)
+            loss = F.mse_loss(noise_pred, noise)
+        return {"loss": self.execution_context.metric_value(loss)}
 
     @torch.inference_mode()
     def infer(
@@ -330,8 +342,8 @@ class ControlNetAdapter(MethodAdapter):
                     initial_noise,
                     shape=(batch_size, self.latent_channels, latent_height, latent_width),
                     device=self.device,
-                    dtype=semantic_map.dtype,
-                    generator=self.inference_generator,
+                    dtype=torch.float32,
+                    generator=self.execution_context.generator,
                 )
                 * scheduler.init_noise_sigma
             )
@@ -340,64 +352,53 @@ class ControlNetAdapter(MethodAdapter):
                 current_latents: torch.Tensor, timestep: torch.Tensor
             ) -> torch.Tensor:
                 timestep_batch = timestep.to(self.device).expand(batch_size)
-                return self.model(current_latents, timestep_batch, semantic_map)
+                with self.execution_context.autocast():
+                    prediction = self.model(current_latents, timestep_batch, semantic_map)
+                return prediction.to(dtype=current_latents.dtype)
 
             latents = run_diffusion_sampling(
                 sampler=sampler,
                 scheduler=scheduler,
                 latents=latents,
                 predict_noise=_predict_noise,
-                generator=self.inference_generator,
+                generator=self.execution_context.generator,
                 eta=float(infer_config.eta) if infer_config is not None else 0.0,
             )
 
-            generated_image = self.autoencoder.decode(latents).clamp(-1.0, 1.0)
-            return {"generated_image": generated_image.detach().cpu()}
+            with self.execution_context.autocast():
+                generated_image = self.autoencoder.decode(latents).clamp(-1.0, 1.0)
+            return {"generated_image": generated_image.detach().float().cpu()}
         finally:
             if apply_ema:
                 self.ema.restore(self.model.controlnet)
 
-    def load_checkpoint(
+    def checkpoint_model_modules(self) -> Mapping[str, torch.nn.Module]:
+        return {"controlnet": self.model.controlnet}
+
+    def checkpoint_method_extra_state(self) -> dict[str, Any]:
+        return {"controlnet_metadata": self.checkpoint_metadata}
+
+    def load_checkpoint_method_extra_state(
         self,
-        checkpoint_path: str,
+        state: Mapping[str, Any],
         *,
-        load_training_state: bool = True,
+        load_training_state: bool,
     ) -> None:
-        path = Path(checkpoint_path)
-        checkpoint = torch.load(path, map_location="cpu", weights_only=True)
-        checkpoint_metadata = checkpoint.get("metadata")
-        if checkpoint_metadata != self.checkpoint_metadata:
+        del load_training_state
+        if set(state) != {"controlnet_metadata"}:
+            raise ValueError("ControlNetのmethod_extra_stateが不正です")
+        if state["controlnet_metadata"] != self.checkpoint_metadata:
             raise ValueError(
                 "チェックポイントの基底UNet・固定コンテキスト・VAE・設定識別情報が"
                 "現在の構成と一致しません"
             )
-        self.model.controlnet.load_state_dict(checkpoint["controlnet"])
-        if load_training_state:
-            self.optimizer.load_state_dict(checkpoint["optimizer"])
-            self.optimization.load_state_dict(checkpoint["optimization"])
-        self.ema.load_from_checkpoint(
-            checkpoint,
-            device=self.device if load_training_state else None,
-        )
-        self.global_step = int(checkpoint.get("global_step", 0))
-
-    def save_checkpoint(self, checkpoint_path: str) -> None:
-        path = Path(checkpoint_path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        checkpoint = {
-            "controlnet": self.model.controlnet.state_dict(),
-            "optimizer": self.optimizer.state_dict(),
-            "optimization": self.optimization.state_dict(),
-            "ema": self.ema.to_checkpoint(),
-            "global_step": self.global_step,
-            "method": self.config.method.name,
-            "metadata": self.checkpoint_metadata,
-        }
-        torch.save(checkpoint, path)
 
 
-def _build_controlnet_adapter(config: ExperimentConfig) -> ControlNetAdapter:
-    return ControlNetAdapter(config=config)
+def _build_controlnet_adapter(
+    config: ExperimentConfig,
+    execution_context: ExecutionContext,
+) -> ControlNetAdapter:
+    return ControlNetAdapter(config=config, execution_context=execution_context)
 
 
 register_method("controlnet", _build_controlnet_adapter)

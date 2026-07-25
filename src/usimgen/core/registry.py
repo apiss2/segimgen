@@ -2,9 +2,10 @@ import importlib
 from collections.abc import Callable
 
 from usimgen.config.schema import ExperimentConfig
+from usimgen.core.execution import ExecutionContext
 from usimgen.core.interfaces import MethodAdapter
 
-MethodFactory = Callable[[ExperimentConfig], MethodAdapter]
+MethodFactory = Callable[[ExperimentConfig, ExecutionContext], MethodAdapter]
 
 _METHOD_REGISTRY: dict[str, MethodFactory] = {}
 _BUILTIN_REGISTERED = False

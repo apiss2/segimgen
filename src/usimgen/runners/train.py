@@ -1,14 +1,17 @@
 import json
-import random
 import time
 from pathlib import Path
 
-import numpy as np
 import torch
 
 from usimgen.config.schema import ExperimentConfig
+from usimgen.core.execution import ExecutionContext, resolve_execution_device
 from usimgen.core.experiment import build_method_adapter
-from usimgen.data.builder import build_dataloader
+from usimgen.core.interfaces import TrainingProgress
+from usimgen.data.builder import (
+    ResumableBatchSampler,
+    build_dataloader,
+)
 from usimgen.runners._cli import build_common_parser, load_config_from_args
 from usimgen.utils.preview_generator import TrainPreviewGenerator
 from usimgen.utils.tensorboard_logger import TrainTensorBoardLogger
@@ -22,17 +25,28 @@ _BEST_CHECKPOINT_MODE_BY_METRIC = {
 }
 
 
-def _resume_training_if_needed(config: ExperimentConfig, adapter) -> int:
+def _resume_training_if_needed(
+    config: ExperimentConfig,
+    adapter,
+    sampler: ResumableBatchSampler | None,
+) -> TrainingProgress:
     if config.train.resume_checkpoint_path is None:
-        return adapter.get_global_step()
+        return adapter.get_training_progress()
 
-    adapter.load_checkpoint(str(config.train.resume_checkpoint_path))
-    resumed_step = adapter.get_global_step()
+    data_sampler_state = adapter.load_checkpoint(str(config.train.resume_checkpoint_path))
+    if sampler is not None:
+        if data_sampler_state is None:
+            raise ValueError("学習再開チェックポイントにdata_sampler_stateがありません")
+        sampler.load_state_dict(data_sampler_state)
+    progress = adapter.get_training_progress()
     print(
         "[train] resumed from checkpoint:"
-        f" {config.train.resume_checkpoint_path} (global_step={resumed_step})"
+        f" {config.train.resume_checkpoint_path}"
+        f" (micro_step={progress.micro_step},"
+        f" optimizer_step={progress.optimizer_step},"
+        f" samples_seen={progress.samples_seen})"
     )
-    return resumed_step
+    return progress
 
 
 def _resolve_best_checkpoint_mode(*, metric_name: str, checkpoint_mode: str) -> str:
@@ -138,6 +152,7 @@ def _save_best_checkpoint_if_needed(
     best_metric_name: str,
     best_checkpoint_mode: str,
     best_score: float | None,
+    data_sampler_state: dict,
 ) -> float | None:
     if best_metric_name not in validation_metrics:
         raise ValueError(
@@ -153,7 +168,10 @@ def _save_best_checkpoint_if_needed(
         return best_score
 
     best_checkpoint_path = output_dir / "best.pt"
-    adapter.save_checkpoint(str(best_checkpoint_path))
+    adapter.save_checkpoint(
+        str(best_checkpoint_path),
+        data_sampler_state=data_sampler_state,
+    )
     _save_best_checkpoint_metadata(
         output_dir=output_dir,
         step=current_step,
@@ -174,15 +192,25 @@ def _save_training_checkpoint(
     output_dir: Path,
     current_step: int,
     checkpoint_policy: str,
+    data_sampler_state: dict,
 ) -> Path:
     latest_checkpoint = output_dir / "latest.pt"
     if checkpoint_policy != "all":
-        adapter.save_checkpoint(str(latest_checkpoint))
+        adapter.save_checkpoint(
+            str(latest_checkpoint),
+            data_sampler_state=data_sampler_state,
+        )
         return latest_checkpoint
 
     checkpoint_path = output_dir / f"step_{current_step:08d}.pt"
-    adapter.save_checkpoint(str(checkpoint_path))
-    adapter.save_checkpoint(str(latest_checkpoint))
+    adapter.save_checkpoint(
+        str(checkpoint_path),
+        data_sampler_state=data_sampler_state,
+    )
+    adapter.save_checkpoint(
+        str(latest_checkpoint),
+        data_sampler_state=data_sampler_state,
+    )
     return checkpoint_path
 
 
@@ -191,18 +219,24 @@ def run_train(config: ExperimentConfig) -> Path:
     _validate_checkpoint_policy_config(config)
 
     seed = config.train.seed
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
+    execution_context = ExecutionContext.create(
+        device=resolve_execution_device(),
+        mixed_precision=config.train.mixed_precision,
+        seed=seed,
+    )
+    execution_context.seed_all(seed)
 
     if config.train.deterministic:
         torch.backends.cudnn.deterministic = True
         torch.backends.cudnn.benchmark = False
 
     dataloader = build_dataloader(config, split=config.train.train_split, seed=seed)
-    adapter = build_method_adapter(config)
+    sampler = (
+        dataloader.batch_sampler
+        if isinstance(getattr(dataloader, "batch_sampler", None), ResumableBatchSampler)
+        else None
+    )
+    adapter = build_method_adapter(config, execution_context)
     output_dir = Path(config.train.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     train_logger = TrainTensorBoardLogger(
@@ -227,10 +261,10 @@ def run_train(config: ExperimentConfig) -> Path:
         )
 
     try:
-        current_step = _resume_training_if_needed(config, adapter)
+        progress = _resume_training_if_needed(config, adapter, sampler)
         dataloader_iter = iter(dataloader)
         last_time = time.perf_counter()
-        while current_step < config.train.max_steps:
+        while progress.optimizer_step < config.train.max_steps:
             validation_metrics: dict[str, float] | None = None
             try:
                 batch = next(dataloader_iter)
@@ -238,28 +272,36 @@ def run_train(config: ExperimentConfig) -> Path:
                 dataloader_iter = iter(dataloader)
                 batch = next(dataloader_iter)
 
-            metrics = adapter.train_step(batch)
-            current_step = adapter.get_global_step()
+            result = adapter.train_step(batch)
+            if sampler is not None:
+                sampler.commit_next_batch()
+            progress = result.progress
+            if not result.did_optimizer_step:
+                continue
 
             now = time.perf_counter()
             elapsed = max(now - last_time, 1e-12)
             last_time = now
             metrics = {
-                **metrics,
-                "throughput_steps_per_sec": 1.0 / elapsed,
+                **result.metrics,
+                "throughput_optimizer_steps_per_sec": 1.0 / elapsed,
             }
+            optimizer_step = result.optimizer_step
 
-            if current_step % config.train.log_every == 0:
+            if optimizer_step % config.train.log_every == 0:
                 metric_text = ", ".join(f"{k}={v:.6f}" for k, v in metrics.items())
-                print(f"[train] step={current_step} {metric_text}")
-                train_logger.log_metrics(step=current_step, metrics=metrics, prefix="train")
+                print(f"[train] optimizer_step={optimizer_step} {metric_text}")
+                train_logger.log_metrics(step=optimizer_step, metrics=metrics, prefix="train")
 
-            if validation_monitor.should_run(current_step):
-                validation_metrics = validation_monitor.evaluate(adapter=adapter, step=current_step)
+            if validation_monitor.should_run(optimizer_step):
+                validation_metrics = validation_monitor.evaluate(
+                    adapter=adapter,
+                    step=optimizer_step,
+                )
                 validation_text = ", ".join(f"{k}={v:.6f}" for k, v in validation_metrics.items())
-                print(f"[validation] step={current_step} {validation_text}")
+                print(f"[validation] optimizer_step={optimizer_step} {validation_text}")
                 train_logger.log_metrics(
-                    step=current_step,
+                    step=optimizer_step,
                     metrics=validation_metrics,
                     prefix="validation",
                 )
@@ -267,26 +309,31 @@ def run_train(config: ExperimentConfig) -> Path:
                     best_score = _save_best_checkpoint_if_needed(
                         adapter=adapter,
                         output_dir=output_dir,
-                        current_step=current_step,
+                        current_step=optimizer_step,
                         validation_metrics=validation_metrics,
                         best_metric_name=best_metric_name,
                         best_checkpoint_mode=best_checkpoint_mode,
                         best_score=best_score,
+                        data_sampler_state=sampler.state_dict() if sampler is not None else {},
                     )
 
-            if current_step % config.train.save_every == 0:
+            if optimizer_step % config.train.save_every == 0:
                 checkpoint_path = _save_training_checkpoint(
                     adapter=adapter,
                     output_dir=output_dir,
-                    current_step=current_step,
+                    current_step=optimizer_step,
                     checkpoint_policy=config.train.checkpoint_policy,
+                    data_sampler_state=sampler.state_dict() if sampler is not None else {},
                 )
-                preview_generator.generate(adapter=adapter, step=current_step)
+                preview_generator.generate(adapter=adapter, step=optimizer_step)
                 print(f"[train] checkpoint saved: {checkpoint_path}")
     finally:
         train_logger.close()
 
-    adapter.save_checkpoint(str(output_dir / "latest.pt"))
+    adapter.save_checkpoint(
+        str(output_dir / "latest.pt"),
+        data_sampler_state=sampler.state_dict() if sampler is not None else {},
+    )
     latest_checkpoint = output_dir / "latest.pt"
     print(f"[train] finished. latest checkpoint: {latest_checkpoint}")
     return latest_checkpoint

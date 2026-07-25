@@ -28,14 +28,10 @@ class _RoundTripDummyVAE(_DummyVAE):
     def __init__(self) -> None:
         super().__init__(config=SimpleNamespace(scaling_factor=1.0, latent_channels=4))
         self.last_encoded_shape: tuple[int, ...] | None = None
+        self.last_generator: torch.Generator | None = None
 
     def encode(self, image: torch.Tensor):
         self.last_encoded_shape = tuple(image.shape)
-
-        class _Posterior:
-            def __init__(self, sample: torch.Tensor) -> None:
-                self.latent_dist = SimpleNamespace(sample=lambda: sample)
-
         latent = torch.zeros(
             (
                 image.shape[0],
@@ -44,7 +40,12 @@ class _RoundTripDummyVAE(_DummyVAE):
                 max(image.shape[3] // 8, 1),
             )
         )
-        return _Posterior(latent)
+
+        def _sample(*, generator: torch.Generator | None = None) -> torch.Tensor:
+            self.last_generator = generator
+            return latent
+
+        return SimpleNamespace(latent_dist=SimpleNamespace(sample=_sample))
 
     def decode(self, latent: torch.Tensor):
         sample = torch.stack(
@@ -119,8 +120,13 @@ def test_latent_autoencoder_converts_grayscale_to_and_from_rgb(monkeypatch) -> N
         image_channels=1,
     )
 
-    latent = module.encode(torch.zeros((2, 1, 16, 16), dtype=torch.float32))
+    generator = torch.Generator(device="cpu").manual_seed(123)
+    latent = module.encode(
+        torch.zeros((2, 1, 16, 16), dtype=torch.float32),
+        generator=generator,
+    )
     decoded = module.decode(latent)
 
     assert dummy_vae.last_encoded_shape == (2, 3, 16, 16)
+    assert dummy_vae.last_generator is generator
     assert decoded.shape == (2, 1, 2, 2)

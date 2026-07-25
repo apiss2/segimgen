@@ -121,9 +121,15 @@ uv run usimgen-train --config configs/experiments/example_sdm.yaml \
   --set train.resume_checkpoint_path=outputs/sdm/latest.pt
 ```
 
-`train.resume_checkpoint_path` は途中学習の完全再開用です。`model`, `optimizer`, `optimization`, `ema`, `global_step` を復元し、保存周期や preview の step も再開後の step を引き継ぎます。
+`train.resume_checkpoint_path` は途中学習の完全再開用です。モデルと必要なEMAに加え、オプティマイザー、学習率制御、混合精度、`micro_step` / `optimizer_step` / `samples_seen`、Python / NumPy / PyTorch CPU / CUDA / 手法用Generatorの乱数状態、学習サンプラーのエポック・順列・次位置を復元します。再開後の最初のバッチは、中断しなかった場合の次のバッチと一致します。チェックポイントは勾配累積が完了したオプティマイザー更新境界でだけ保存します。
 
-`train.checkpoint_policy` は checkpoint の保存世代を制御します。既定値の `all` は `step_XXXXXXXX.pt` と `latest.pt` を併用し、`latest_only` は `latest.pt` だけを更新し、`latest+best` は `latest.pt` に加えて validation 改善時に `best.pt` も更新します。
+完全再開を保証する条件は、同じ実験設定、同じデータセット内容と件数、同じバッチサイズと`drop_last`、同じCUDAデバイス数を使用することです。ランダムなデータ拡張を使う場合は、ワーカープロセス内の先読み済み乱数状態を保存しないため、`data.num_workers: 0`も必要です。これらの条件と同じソフトウェア・ハードウェア環境では、データ順序、乱数列、更新回数、最終重みが連続実行と一致します。
+
+非決定的な実装しかない演算を含む場合や、GPU種類・ドライバー・PyTorch/CUDA版などが異なる環境間では、ビット単位の一致を保証しません。`train.deterministic: true`はcuDNNの決定的設定を有効にしますが、利用する全演算の決定性を保証するものではありません。
+
+チェックポイントには形式の版とモデル構成ハッシュを含み、手法名、クラス数、画像チャンネル数、VAEおよび固定外部基底モデルの識別情報を読み込み時に検証します。不足項目や互換性のない形式は既定値で補わず、エラーにします。固定外部基底モデル本体は重複保存しません。推論時はモデル重みと必要なEMAだけを復元し、学習状態を要求しません。
+
+`train.checkpoint_policy` は checkpoint の保存世代を制御します。既定値の `all` は `step_XXXXXXXX.pt` と `latest.pt` を併用し、`latest_only` は `latest.pt` だけを更新し、`latest+best` は `latest.pt` に加えて validation 改善時に `best.pt` も更新します。各ファイルは同じディレクトリの一時ファイルへ書き終えてから原子的に置換するため、保存途中の内容を`latest.pt`として扱いません。
 
 `train.best_checkpoint_metric` は `latest+best` で採用する validation 指標です。既定値は `loss` で、`fid`, `lpips`, `clip_similarity` も選べます。`train.best_checkpoint_mode` は比較方向で、`auto` を選ぶと `loss/fid/lpips` は最小化、`clip_similarity` は最大化として扱います。
 

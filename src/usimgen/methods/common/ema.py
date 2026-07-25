@@ -15,7 +15,7 @@ class ModuleEMA:
         if not self.enabled:
             return
         self._shadow = {
-            key: value.detach().clone()
+            key: value.detach().to(dtype=torch.float32).clone()
             for key, value in model.state_dict().items()
             if torch.is_floating_point(value)
         }
@@ -28,7 +28,14 @@ class ModuleEMA:
 
         model_state = model.state_dict()
         for key, shadow_value in self._shadow.items():
-            model_value = model_state[key].detach()
+            model_value = (
+                model_state[key]
+                .detach()
+                .to(
+                    device=shadow_value.device,
+                    dtype=torch.float32,
+                )
+            )
             self._shadow[key] = shadow_value.mul(self.decay).add(
                 model_value, alpha=1.0 - self.decay
             )
@@ -42,7 +49,11 @@ class ModuleEMA:
         model_state = model.state_dict()
         self._backup = {key: model_state[key].detach().clone() for key in self._shadow}
         for key, shadow_value in self._shadow.items():
-            model_state[key] = shadow_value.detach().clone()
+            model_value = model_state[key]
+            model_state[key] = shadow_value.detach().to(
+                device=model_value.device,
+                dtype=model_value.dtype,
+            )
         model.load_state_dict(model_state)
 
     def restore(self, model: torch.nn.Module) -> None:
@@ -88,7 +99,7 @@ class ModuleEMA:
             if not isinstance(value, torch.Tensor):
                 continue
 
-            tensor = value.detach().clone()
+            tensor = value.detach().to(dtype=torch.float32).clone()
             if device is not None:
                 tensor = tensor.to(device=device)
             self._shadow[key] = tensor

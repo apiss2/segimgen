@@ -4,6 +4,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from tests.execution_helpers import build_cpu_execution_context
 from usimgen.config.schema import DataConfig, ExperimentConfig, MethodConfig, TrainConfig
 from usimgen.core.experiment import build_method_adapter
 
@@ -49,7 +50,7 @@ def _build_config(
 
 def test_scdm_adapter_uses_packaged_default_psiphi(tmp_path: Path) -> None:
     config = _build_config(tmp_path, psiphi_path=None, dataset_mode="celeba")
-    adapter = build_method_adapter(config)
+    adapter = build_method_adapter(config, build_cpu_execution_context())
 
     with files("usimgen.assets").joinpath("scdm", "celeba_psiphi.npy").open("rb") as handle:
         expected = np.load(handle)[: config.data.num_classes].astype(np.float32)
@@ -63,7 +64,7 @@ def test_scdm_adapter_train_and_infer_contract(tmp_path: Path) -> None:
     np.save(psiphi_path, np.array([0.95, 0.9, 0.85, 0.8], dtype=np.float32))
 
     config = _build_config(tmp_path, psiphi_path)
-    adapter = build_method_adapter(config)
+    adapter = build_method_adapter(config, build_cpu_execution_context())
 
     batch = {
         "image": torch.randn(1, 3, 16, 16),
@@ -72,7 +73,7 @@ def test_scdm_adapter_train_and_infer_contract(tmp_path: Path) -> None:
     }
     batch["semantic_map"][:, 1, :, :] = 1.0
 
-    metrics = adapter.train_step(batch)
+    metrics = adapter.train_step(batch).metrics
     assert "loss" in metrics
     assert isinstance(metrics["loss"], float)
 
@@ -89,7 +90,7 @@ def test_scdm_condition_map_uses_instance_edge_and_keeps_edge_undiffused(tmp_pat
     np.save(psiphi_path, np.array([0.95, 0.9, 0.85, 0.8], dtype=np.float32))
 
     config = _build_config(tmp_path, psiphi_path)
-    adapter = build_method_adapter(config)
+    adapter = build_method_adapter(config, build_cpu_execution_context())
 
     mask = torch.zeros(1, 16, 16, dtype=torch.int64)
     mask[:, :, 8:] = 1
@@ -119,7 +120,7 @@ def test_scdm_condition_map_respects_semantic_map_input(tmp_path: Path) -> None:
     np.save(psiphi_path, np.array([0.95, 0.9, 0.85, 0.8], dtype=np.float32))
 
     config = _build_config(tmp_path, psiphi_path)
-    adapter = build_method_adapter(config)
+    adapter = build_method_adapter(config, build_cpu_execution_context())
 
     mask = torch.zeros(1, 16, 16, dtype=torch.int64)
     mask[:, 8:, :] = 2

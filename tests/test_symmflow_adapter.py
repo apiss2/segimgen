@@ -5,8 +5,10 @@ from types import SimpleNamespace
 import torch
 import torch.nn.functional as F
 
+from tests.execution_helpers import build_cpu_execution_context
 from usimgen.config.schema import DataConfig, ExperimentConfig, MethodConfig, TrainConfig
 from usimgen.core.experiment import build_method_adapter
+from usimgen.methods.common import checkpoint as checkpoint_module
 from usimgen.methods.symmflow import adapter as symmflow_adapter
 from usimgen.methods.symmflow import model as symmflow_model
 
@@ -46,7 +48,13 @@ class _DummyLatentAutoencoder(torch.nn.Module):
     def encode(self, image: torch.Tensor) -> torch.Tensor:
         return self.encode_sample(image)
 
-    def encode_sample(self, image: torch.Tensor) -> torch.Tensor:
+    def encode_sample(
+        self,
+        image: torch.Tensor,
+        *,
+        generator: torch.Generator | None = None,
+    ) -> torch.Tensor:
+        del generator
         self.encode_calls.append("sample")
         return self._encode_impl(image)
 
@@ -160,7 +168,7 @@ def test_symmflow_adapter_train_and_infer_contract(tmp_path: Path, monkeypatch) 
     monkeypatch.setattr(symmflow_adapter, "LatentAutoencoder", _DummyLatentAutoencoder)
 
     config = _build_config(tmp_path)
-    adapter = build_method_adapter(config)
+    adapter = build_method_adapter(config, build_cpu_execution_context())
 
     expected_null_context = torch.load(
         str(config.method.params["null_embedding_path"]),
@@ -175,7 +183,7 @@ def test_symmflow_adapter_train_and_infer_contract(tmp_path: Path, monkeypatch) 
     }
     batch["semantic_map"][:, 1, :, :] = 1.0
 
-    metrics = adapter.train_step(batch)
+    metrics = adapter.train_step(batch).metrics
     assert "loss" in metrics
     assert isinstance(metrics["loss"], float)
 
@@ -195,7 +203,7 @@ def test_symmflow_adapter_uses_continuous_time_and_mask_mode_encoding(
     monkeypatch.setattr(symmflow_adapter, "SymmFlowUNet", _SpySymmFlowUNet)
 
     config = _build_config(tmp_path)
-    adapter = build_method_adapter(config)
+    adapter = build_method_adapter(config, build_cpu_execution_context())
 
     batch = {
         "image": torch.randn(1, 3, 64, 64),
@@ -231,7 +239,7 @@ def test_symmflow_infer_checkpoint_load_skips_training_state(
     config.method.params["ema_enabled"] = True
     config.method.params["ema_use_for_infer"] = True
 
-    adapter = build_method_adapter(config)
+    adapter = build_method_adapter(config, build_cpu_execution_context())
     batch = {
         "image": torch.randn(1, 3, 64, 64),
         "mask_index": torch.zeros(1, 64, 64, dtype=torch.int64),
@@ -244,25 +252,25 @@ def test_symmflow_infer_checkpoint_load_skips_training_state(
     adapter.save_checkpoint(str(checkpoint_path))
 
     checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
-    assert "autoencoder" not in checkpoint
+    assert "autoencoder" not in checkpoint["model_modules"]
 
-    restored_adapter = build_method_adapter(config)
+    restored_adapter = build_method_adapter(config, build_cpu_execution_context())
     assert restored_adapter.optimizer.state_dict()["state"] == {}
 
     load_call: dict[str, object] = {}
-    original_torch_load = symmflow_adapter.torch.load
+    original_torch_load = checkpoint_module.torch.load
 
     def _spy_torch_load(*args, **kwargs):
         load_call["map_location"] = kwargs.get("map_location")
         return original_torch_load(*args, **kwargs)
 
-    monkeypatch.setattr(symmflow_adapter.torch, "load", _spy_torch_load)
+    monkeypatch.setattr(checkpoint_module.torch, "load", _spy_torch_load)
 
     restored_adapter.load_checkpoint(str(checkpoint_path), load_training_state=False)
 
     assert load_call["map_location"] == "cpu"
     assert restored_adapter.optimizer.state_dict()["state"] == {}
-    assert restored_adapter.global_step == adapter.global_step
+    assert restored_adapter.get_training_progress().optimizer_step == 0
 
     restored_outputs = restored_adapter.infer(batch)
     assert restored_outputs["generated_image"].shape == (1, 3, 64, 64)
@@ -277,7 +285,7 @@ def test_symmflow_checkpoint_keeps_autoencoder_when_trainable(
     config = _build_config(tmp_path)
     config.method.params["freeze_vae"] = False
 
-    adapter = build_method_adapter(config)
+    adapter = build_method_adapter(config, build_cpu_execution_context())
     batch = {
         "image": torch.randn(1, 3, 64, 64),
         "mask_index": torch.zeros(1, 64, 64, dtype=torch.int64),
@@ -290,7 +298,7 @@ def test_symmflow_checkpoint_keeps_autoencoder_when_trainable(
     adapter.save_checkpoint(str(checkpoint_path))
 
     checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
-    assert "autoencoder" in checkpoint
+    assert "autoencoder" in checkpoint["model_modules"]
 
 
 def test_symmflow_adapter_rejects_deprecated_method_params(tmp_path: Path) -> None:
@@ -298,7 +306,7 @@ def test_symmflow_adapter_rejects_deprecated_method_params(tmp_path: Path) -> No
     config.method.params["symmetry_weight"] = 0.5
 
     try:
-        build_method_adapter(config)
+        build_method_adapter(config, build_cpu_execution_context())
     except ValueError as exc:
         message = str(exc)
     else:
@@ -314,7 +322,7 @@ def test_symmflow_adapter_rejects_invalid_null_embedding_dim(tmp_path: Path) -> 
     config.method.params["null_embedding_path"] = str(invalid_path)
 
     try:
-        build_method_adapter(config)
+        build_method_adapter(config, build_cpu_execution_context())
     except ValueError as exc:
         message = str(exc)
     else:

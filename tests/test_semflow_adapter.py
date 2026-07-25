@@ -5,6 +5,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
+from tests.execution_helpers import build_cpu_execution_context
 from usimgen.config.schema import (
     DataConfig,
     ExperimentConfig,
@@ -31,7 +32,13 @@ class _DummyLatentAutoencoder(torch.nn.Module):
         self.scale = torch.nn.Parameter(torch.tensor(1.0), requires_grad=False)
         self.vae = SimpleNamespace(config=SimpleNamespace(latent_channels=4, scaling_factor=1.0))
 
-    def encode(self, image: torch.Tensor) -> torch.Tensor:
+    def encode(
+        self,
+        image: torch.Tensor,
+        *,
+        generator: torch.Generator | None = None,
+    ) -> torch.Tensor:
+        del generator
         down = F.interpolate(image, size=(max(image.shape[2] // 8, 1), max(image.shape[3] // 8, 1)))
         if down.shape[1] < self._latent_channels:
             pad = torch.zeros(
@@ -80,7 +87,7 @@ def test_semflow_adapter_train_and_infer_contract(tmp_path: Path, monkeypatch) -
     monkeypatch.setattr(semflow_adapter, "LatentAutoencoder", _DummyLatentAutoencoder)
 
     config = _build_config(tmp_path)
-    adapter = build_method_adapter(config)
+    adapter = build_method_adapter(config, build_cpu_execution_context())
 
     batch = {
         "image": torch.randn(1, 3, 64, 64),
@@ -89,7 +96,7 @@ def test_semflow_adapter_train_and_infer_contract(tmp_path: Path, monkeypatch) -
     }
     batch["semantic_map"][:, 1, :, :] = 1.0
 
-    metrics = adapter.train_step(batch)
+    metrics = adapter.train_step(batch).metrics
     assert "loss" in metrics
     assert isinstance(metrics["loss"], float)
 
@@ -104,7 +111,7 @@ def test_semflow_adapter_supports_grayscale_images(tmp_path: Path, monkeypatch) 
     monkeypatch.setattr(semflow_adapter, "LatentAutoencoder", _DummyLatentAutoencoder)
 
     config = _build_config(tmp_path, image_channels=1)
-    adapter = build_method_adapter(config)
+    adapter = build_method_adapter(config, build_cpu_execution_context())
 
     batch = {
         "image": torch.randn(1, 1, 64, 64),
@@ -113,7 +120,7 @@ def test_semflow_adapter_supports_grayscale_images(tmp_path: Path, monkeypatch) 
     }
     batch["semantic_map"][:, 1, :, :] = 1.0
 
-    metrics = adapter.train_step(batch)
+    metrics = adapter.train_step(batch).metrics
     outputs = adapter.infer(batch)
 
     assert "loss" in metrics
@@ -123,7 +130,7 @@ def test_semflow_adapter_supports_grayscale_images(tmp_path: Path, monkeypatch) 
 def test_semflow_adapter_rejects_initial_noise(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(semflow_adapter, "LatentAutoencoder", _DummyLatentAutoencoder)
 
-    adapter = build_method_adapter(_build_config(tmp_path))
+    adapter = build_method_adapter(_build_config(tmp_path), build_cpu_execution_context())
     batch = {"semantic_map": torch.zeros(1, 4, 64, 64)}
 
     with pytest.raises(ValueError, match="マスク潜在表現を初期状態"):
@@ -138,7 +145,7 @@ def test_semflow_inference_advances_from_zero_to_one(tmp_path: Path, monkeypatch
         sampler="heun",
         num_inference_steps=4,
     )
-    adapter = build_method_adapter(config)
+    adapter = build_method_adapter(config, build_cpu_execution_context())
     seen_timesteps: list[int] = []
 
     def _predict_velocity(

@@ -103,16 +103,6 @@ def build_diffusion_scheduler(
     return scheduler_class.from_config(training_scheduler.config)
 
 
-def build_inference_generator(
-    *,
-    device: torch.device,
-    seed: int | None,
-) -> torch.Generator | None:
-    if seed is None:
-        return None
-    return torch.Generator(device=device).manual_seed(seed)
-
-
 def run_diffusion_sampling(
     *,
     sampler: str,

@@ -52,9 +52,15 @@ class TrainPreviewGenerator:
 
         cpu_rng_state = torch.random.get_rng_state()
         cuda_rng_state = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
+        execution_context = getattr(adapter, "execution_context", None)
+        execution_rng_state = (
+            execution_context.generator.get_state() if execution_context is not None else None
+        )
         torch.manual_seed(self.seed)
         if torch.cuda.is_available():
             torch.cuda.manual_seed_all(self.seed)
+        if execution_context is not None:
+            execution_context.generator.manual_seed(self.seed)
 
         try:
             outputs = adapter.infer(batch, use_ema=self.use_ema)
@@ -62,6 +68,8 @@ class TrainPreviewGenerator:
             torch.random.set_rng_state(cpu_rng_state)
             if cuda_rng_state is not None:
                 torch.cuda.set_rng_state_all(cuda_rng_state)
+            if execution_rng_state is not None:
+                execution_context.generator.set_state(execution_rng_state)
 
         if "generated_image" not in outputs:
             raise ValueError("infer output must contain key 'generated_image'")
@@ -70,8 +78,7 @@ class TrainPreviewGenerator:
         mask_index = batch["mask_index"]
         reference_image = batch["image"]
         if not all(
-            isinstance(value, torch.Tensor)
-            for value in (semantic_map, mask_index, reference_image)
+            isinstance(value, torch.Tensor) for value in (semantic_map, mask_index, reference_image)
         ):
             raise TypeError("preview用の画像とマスクはテンソルである必要があります")
 

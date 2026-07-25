@@ -1,6 +1,8 @@
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from importlib.resources import files
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
@@ -8,12 +10,12 @@ import torch.nn.functional as F
 from diffusers import DDPMScheduler
 
 from usimgen.config.schema import ExperimentConfig
-from usimgen.core.interfaces import Batch, MethodAdapter, ScalarMetrics
+from usimgen.core.execution import ExecutionContext
+from usimgen.core.interfaces import Batch, MethodAdapter, ScalarMetrics, TrainStepResult
 from usimgen.core.registry import register_method
 from usimgen.infer.noise import resolve_initial_noise
 from usimgen.infer.solvers import (
     build_diffusion_scheduler,
-    build_inference_generator,
     resolve_sampler,
     run_diffusion_sampling,
 )
@@ -38,13 +40,12 @@ def _load_default_psiphi(dataset_mode: str) -> np.ndarray:
 @dataclass
 class SCDMAdapter(MethodAdapter):
     config: ExperimentConfig
+    execution_context: ExecutionContext
     device: torch.device = field(init=False)
     model: SDMSPADEUNet = field(init=False)
     image_channels: int = field(default=3, init=False)
     noise_scheduler: DDPMScheduler = field(init=False)
-    inference_generator: torch.Generator | None = field(init=False)
     optimizer: torch.optim.Optimizer = field(init=False)
-    global_step: int = field(default=0, init=False)
     drop_rate: float = field(default=0.0, init=False)
     guidance_scale: float = field(default=1.0, init=False)
     cond_diffuse: bool = field(default=True, init=False)
@@ -69,7 +70,7 @@ class SCDMAdapter(MethodAdapter):
         raise ValueError("channels must be a comma-separated string")
 
     def build(self) -> None:
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.device = self.execution_context.device
 
         num_classes = self.config.data.num_classes
         self.image_channels = int(self.config.data.image_channels)
@@ -107,18 +108,14 @@ class SCDMAdapter(MethodAdapter):
             beta_schedule=noise_schedule,
             prediction_type="epsilon",
         )
-        self.inference_generator = build_inference_generator(
-            device=self.device,
-            seed=self.config.infer.seed if self.config.infer is not None else None,
-        )
         self.optimizer = torch.optim.AdamW(
             self.model.parameters(),
             lr=self.config.train.learning_rate,
         )
         self.optimization = TrainOptimizationController(
-            model=self.model,
             optimizer=self.optimizer,
             train_config=self.config.train,
+            execution_context=self.execution_context,
         )
 
         if self.cond_diffuse:
@@ -166,7 +163,11 @@ class SCDMAdapter(MethodAdapter):
         if self.drop_rate <= 0.0:
             return semantic_map
         keep_mask = (
-            torch.rand((semantic_map.shape[0], 1, 1, 1), device=semantic_map.device)
+            torch.rand(
+                (semantic_map.shape[0], 1, 1, 1),
+                device=semantic_map.device,
+                generator=self.execution_context.generator,
+            )
             > self.drop_rate
         ).float()
         return semantic_map * keep_mask
@@ -209,6 +210,7 @@ class SCDMAdapter(MethodAdapter):
             noise = torch.rand(
                 (semantic_map.shape[0], semantic_map.shape[2], semantic_map.shape[3], 1),
                 device=semantic_map.device,
+                generator=self.execution_context.generator,
             )
             mask = torch.floor(gamma.permute(0, 2, 3, 1) + noise)
             return semantic_map.permute(0, 2, 3, 1).mul(mask).permute(0, 3, 1, 2)
@@ -233,6 +235,7 @@ class SCDMAdapter(MethodAdapter):
             noise = torch.rand(
                 (semantic_map.shape[0], semantic_map.shape[2], semantic_map.shape[3], 1),
                 device=semantic_map.device,
+                generator=self.execution_context.generator,
             )
             mask = torch.floor(classwise_gamma.unsqueeze(3) + noise)
             return semantic_map.permute(0, 2, 3, 1).mul(mask).permute(0, 3, 1, 2)
@@ -254,37 +257,41 @@ class SCDMAdapter(MethodAdapter):
         cond_label = self._diffuse_condition(cond_label, timesteps)
         return torch.cat([cond_label, cond_edge], dim=1)
 
-    def train_step(self, batch: Batch) -> ScalarMetrics:
+    def train_step(self, batch: Batch) -> TrainStepResult:
         self.model.train()
         image = batch["image"].to(self.device)
         cond_map = self._build_condition_map(batch)
         cond_map = self._apply_cond_drop(cond_map)
 
-        noise = torch.randn_like(image)
+        noise = torch.randn(
+            image.shape,
+            device=image.device,
+            dtype=image.dtype,
+            generator=self.execution_context.generator,
+        )
         timesteps = torch.randint(
             low=0,
             high=self.noise_scheduler.config.num_train_timesteps,
             size=(image.shape[0],),
             device=self.device,
             dtype=torch.long,
+            generator=self.execution_context.generator,
         )
 
-        noisy_image = self.noise_scheduler.add_noise(image, noise, timesteps)
-        cond_t = self._diffuse_condition_map(cond_map, timesteps)
-        noise_pred = self.model(noisy_image, timesteps, cond_t)
+        with self.execution_context.autocast():
+            noisy_image = self.noise_scheduler.add_noise(image, noise, timesteps)
+            cond_t = self._diffuse_condition_map(cond_map, timesteps)
+            noise_pred = self.model(noisy_image, timesteps, cond_t)
+            loss = F.mse_loss(noise_pred, noise)
 
-        loss = F.mse_loss(noise_pred, noise)
-
-        force_step = self.global_step + 1 >= self.config.train.max_steps
-        did_step = self.optimization.backward_step(loss, force_step=force_step)
-        if did_step:
+        result = self.optimization.backward_step(
+            loss,
+            metrics={"loss": self.execution_context.metric_value(loss)},
+            sample_count=int(image.shape[0]),
+        )
+        if result.did_optimizer_step:
             self.ema.update(self.model)
-
-        self.global_step += 1
-        return {
-            "loss": float(loss.detach().cpu().item()),
-            "lr": self.optimization.get_lr(),
-        }
+        return result
 
     @torch.inference_mode()
     def validation_step(self, batch: Batch) -> ScalarMetrics:
@@ -292,20 +299,27 @@ class SCDMAdapter(MethodAdapter):
         image = batch["image"].to(self.device)
         cond_map = self._build_condition_map(batch)
 
-        noise = torch.randn_like(image)
+        noise = torch.randn(
+            image.shape,
+            device=image.device,
+            dtype=image.dtype,
+            generator=self.execution_context.generator,
+        )
         timesteps = torch.randint(
             low=0,
             high=self.noise_scheduler.config.num_train_timesteps,
             size=(image.shape[0],),
             device=self.device,
             dtype=torch.long,
+            generator=self.execution_context.generator,
         )
 
-        noisy_image = self.noise_scheduler.add_noise(image, noise, timesteps)
-        cond_t = self._diffuse_condition_map(cond_map, timesteps)
-        noise_pred = self.model(noisy_image, timesteps, cond_t)
-        loss = F.mse_loss(noise_pred, noise)
-        return {"loss": float(loss.detach().cpu().item())}
+        with self.execution_context.autocast():
+            noisy_image = self.noise_scheduler.add_noise(image, noise, timesteps)
+            cond_t = self._diffuse_condition_map(cond_map, timesteps)
+            noise_pred = self.model(noisy_image, timesteps, cond_t)
+            loss = F.mse_loss(noise_pred, noise)
+        return {"loss": self.execution_context.metric_value(loss)}
 
     @torch.inference_mode()
     def infer(
@@ -343,8 +357,8 @@ class SCDMAdapter(MethodAdapter):
                     initial_noise,
                     shape=(batch_size, self.image_channels, height, width),
                     device=self.device,
-                    dtype=cond_map.dtype,
-                    generator=self.inference_generator,
+                    dtype=torch.float32,
+                    generator=self.execution_context.generator,
                 )
                 * scheduler.init_noise_sigma
             )
@@ -353,64 +367,76 @@ class SCDMAdapter(MethodAdapter):
                 current_latents: torch.Tensor, timestep: torch.Tensor
             ) -> torch.Tensor:
                 timestep_batch = timestep.to(self.device).expand(batch_size)
-                cond_t = self._diffuse_condition_map(cond_map, timestep_batch)
-                cond_pred = self.model(current_latents, timestep_batch, cond_t)
-
-                if self.guidance_scale > 1.0:
-                    uncond_pred = self.model(current_latents, timestep_batch, semantic_map_uncond)
-                    return uncond_pred + self.guidance_scale * (cond_pred - uncond_pred)
-                return cond_pred
+                with self.execution_context.autocast():
+                    cond_t = self._diffuse_condition_map(cond_map, timestep_batch)
+                    cond_pred = self.model(current_latents, timestep_batch, cond_t)
+                    if self.guidance_scale > 1.0:
+                        uncond_pred = self.model(
+                            current_latents,
+                            timestep_batch,
+                            semantic_map_uncond,
+                        )
+                        prediction = uncond_pred + self.guidance_scale * (cond_pred - uncond_pred)
+                    else:
+                        prediction = cond_pred
+                return prediction.to(dtype=current_latents.dtype)
 
             latents = run_diffusion_sampling(
                 sampler=sampler,
                 scheduler=scheduler,
                 latents=latents,
                 predict_noise=_predict_noise,
-                generator=self.inference_generator,
+                generator=self.execution_context.generator,
                 eta=float(infer_config.eta) if infer_config is not None else 0.0,
             )
 
-            return {"generated_image": latents.clamp(-1.0, 1.0).detach().cpu()}
+            return {"generated_image": latents.clamp(-1.0, 1.0).detach().float().cpu()}
         finally:
             if apply_ema:
                 self.ema.restore(self.model)
 
-    def load_checkpoint(
+    def checkpoint_method_extra_state(self) -> dict[str, Any]:
+        return {
+            "cond_gammas": (
+                self.cond_gammas.detach().cpu() if self.cond_gammas is not None else None
+            ),
+            "psiphi": self.psiphi.detach().cpu() if self.psiphi is not None else None,
+        }
+
+    def load_checkpoint_method_extra_state(
         self,
-        checkpoint_path: str,
+        state: Mapping[str, Any],
         *,
-        load_training_state: bool = True,
+        load_training_state: bool,
     ) -> None:
-        path = Path(checkpoint_path)
-        checkpoint = torch.load(path, map_location="cpu", weights_only=True)
-        self.model.load_state_dict(checkpoint["model"])
-        if load_training_state:
-            self.optimizer.load_state_dict(checkpoint["optimizer"])
-            self.optimization.load_state_dict(checkpoint["optimization"])
-        self.ema.load_from_checkpoint(
-            checkpoint,
-            device=self.device if load_training_state else None,
+        del load_training_state
+        if set(state) != {"cond_gammas", "psiphi"}:
+            raise ValueError("SCDMのmethod_extra_stateが不正です")
+        cond_gammas = state["cond_gammas"]
+        psiphi = state["psiphi"]
+        if cond_gammas is not None and not isinstance(cond_gammas, torch.Tensor):
+            raise ValueError("SCDMのcond_gammasはTensorまたはNoneである必要があります")
+        if psiphi is not None and not isinstance(psiphi, torch.Tensor):
+            raise ValueError("SCDMのpsiphiはTensorまたはNoneである必要があります")
+        if self.cond_diffuse and self.cond_opt == "discrete_zero_uniform":
+            if cond_gammas is None or psiphi is not None:
+                raise ValueError("SCDMの一様条件拡散状態が不完全です")
+        elif self.cond_diffuse and self.cond_opt == "discrete_zero_classwise":
+            if psiphi is None or cond_gammas is not None:
+                raise ValueError("SCDMのクラス別条件拡散状態が不完全です")
+        elif cond_gammas is not None or psiphi is not None:
+            raise ValueError("条件拡散が無効なSCDMに追加状態が保存されています")
+        self.cond_gammas = (
+            cond_gammas.to(self.device) if isinstance(cond_gammas, torch.Tensor) else None
         )
-        self.global_step = int(checkpoint.get("global_step", 0))
-
-    def save_checkpoint(self, checkpoint_path: str) -> None:
-        path = Path(checkpoint_path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        torch.save(
-            {
-                "model": self.model.state_dict(),
-                "optimizer": self.optimizer.state_dict(),
-                "optimization": self.optimization.state_dict(),
-                "ema": self.ema.to_checkpoint(),
-                "global_step": self.global_step,
-                "method": self.config.method.name,
-            },
-            path,
-        )
+        self.psiphi = psiphi.to(self.device) if isinstance(psiphi, torch.Tensor) else None
 
 
-def _build_scdm_adapter(config: ExperimentConfig) -> SCDMAdapter:
-    return SCDMAdapter(config=config)
+def _build_scdm_adapter(
+    config: ExperimentConfig,
+    execution_context: ExecutionContext,
+) -> SCDMAdapter:
+    return SCDMAdapter(config=config, execution_context=execution_context)
 
 
 register_method("scdm", _build_scdm_adapter)

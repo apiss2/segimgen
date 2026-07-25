@@ -1,18 +1,14 @@
 from dataclasses import dataclass, field
-from pathlib import Path
 
 import torch
 import torch.nn.functional as F
 
 from usimgen.config.schema import ExperimentConfig
-from usimgen.core.interfaces import Batch, MethodAdapter, ScalarMetrics
+from usimgen.core.execution import ExecutionContext
+from usimgen.core.interfaces import Batch, MethodAdapter, ScalarMetrics, TrainStepResult
 from usimgen.core.registry import register_method
 from usimgen.infer.noise import resolve_initial_noise
 from usimgen.infer.solvers import resolve_sampler, run_flow_sampling
-from usimgen.methods.common.checkpoint import (
-    load_autoencoder_state_if_present,
-    save_autoencoder_state_if_trainable,
-)
 from usimgen.methods.common.ema import ModuleEMA
 from usimgen.methods.common.latent_autoencoder import LatentAutoencoder
 from usimgen.methods.common.optimization import TrainOptimizationController
@@ -41,12 +37,12 @@ _DEPRECATED_METHOD_PARAMS = {
 @dataclass
 class SymmFlowLiteAdapter(MethodAdapter):
     config: ExperimentConfig
+    execution_context: ExecutionContext
     device: torch.device = field(init=False)
     autoencoder: LatentAutoencoder = field(init=False)
     model: SymmFlowUNet = field(init=False)
     image_channels: int = field(default=3, init=False)
     optimizer: torch.optim.Optimizer = field(init=False)
-    global_step: int = field(default=0, init=False)
     latent_channels: int = field(default=4, init=False)
     freeze_vae: bool = field(default=True, init=False)
     sigma_min: float = field(default=1e-4, init=False)
@@ -67,7 +63,7 @@ class SymmFlowLiteAdapter(MethodAdapter):
         return convert_tensor_image_channels(base * 2.0 - 1.0, self.image_channels)
 
     def build(self) -> None:
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.device = self.execution_context.device
         self._validate_method_params()
 
         self.image_channels = int(self.config.data.image_channels)
@@ -116,9 +112,9 @@ class SymmFlowLiteAdapter(MethodAdapter):
 
         self.optimizer = torch.optim.AdamW(trainable_params, lr=self.config.train.learning_rate)
         self.optimization = TrainOptimizationController(
-            model=self.model,
             optimizer=self.optimizer,
             train_config=self.config.train,
+            execution_context=self.execution_context,
         )
 
     def _validate_method_params(self) -> None:
@@ -144,10 +140,24 @@ class SymmFlowLiteAdapter(MethodAdapter):
         image_latent: torch.Tensor,
         mask_latent: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        noise_x = torch.randn_like(image_latent)
-        noise_mask = torch.randn_like(mask_latent)
+        noise_x = torch.randn(
+            image_latent.shape,
+            device=image_latent.device,
+            dtype=image_latent.dtype,
+            generator=self.execution_context.generator,
+        )
+        noise_mask = torch.randn(
+            mask_latent.shape,
+            device=mask_latent.device,
+            dtype=mask_latent.dtype,
+            generator=self.execution_context.generator,
+        )
 
-        t = torch.rand((image_latent.shape[0],), device=image_latent.device)
+        t = torch.rand(
+            (image_latent.shape[0],),
+            device=image_latent.device,
+            generator=self.execution_context.generator,
+        )
         t_view = t.view(-1, 1, 1, 1)
 
         x_t = (1.0 - (1.0 - self.sigma_min) * t_view) * noise_x + t_view * image_latent
@@ -161,14 +171,26 @@ class SymmFlowLiteAdapter(MethodAdapter):
         return state_t, target_flow, t
 
     def _dequantize_mask(self, mask_image: torch.Tensor) -> torch.Tensor:
-        noise = self.mask_dequantize_beta * (torch.rand_like(mask_image) - 0.5) / 127.5
+        noise = (
+            self.mask_dequantize_beta
+            * (
+                torch.rand(
+                    mask_image.shape,
+                    device=mask_image.device,
+                    dtype=mask_image.dtype,
+                    generator=self.execution_context.generator,
+                )
+                - 0.5
+            )
+            / 127.5
+        )
         return mask_image + noise
 
     def _encode_mask_latent(self, mask_image: torch.Tensor) -> torch.Tensor:
         dequantized_mask = self._dequantize_mask(mask_image)
         return self.autoencoder.encode_mode(dequantized_mask)
 
-    def train_step(self, batch: Batch) -> ScalarMetrics:
+    def train_step(self, batch: Batch) -> TrainStepResult:
         self.model.train()
         self.autoencoder.train(not self.freeze_vae)
 
@@ -176,38 +198,45 @@ class SymmFlowLiteAdapter(MethodAdapter):
         semantic_map = batch["semantic_map"].to(self.device)
         mask_image = self._semantic_to_mask_image(semantic_map)
 
-        if self.freeze_vae:
-            with torch.no_grad():
-                image_latent = self.autoencoder.encode_sample(image)
+        with self.execution_context.autocast():
+            if self.freeze_vae:
+                with torch.no_grad():
+                    image_latent = self.autoencoder.encode_sample(
+                        image,
+                        generator=self.execution_context.generator,
+                    )
+                    mask_latent = self._encode_mask_latent(mask_image)
+            else:
+                image_latent = self.autoencoder.encode_sample(
+                    image,
+                    generator=self.execution_context.generator,
+                )
                 mask_latent = self._encode_mask_latent(mask_image)
-        else:
-            image_latent = self.autoencoder.encode_sample(image)
-            mask_latent = self._encode_mask_latent(mask_image)
 
-        state_t, target_flow, t = self._sample_flow_batch(image_latent, mask_latent)
-        pred_flow = self.model(state_t, t)
+            state_t, target_flow, t = self._sample_flow_batch(image_latent, mask_latent)
+            pred_flow = self.model(state_t, t)
 
-        pred_x = pred_flow[:, : self.latent_channels]
-        pred_m = pred_flow[:, self.latent_channels :]
-        target_x = target_flow[:, : self.latent_channels]
-        target_m = target_flow[:, self.latent_channels :]
+            pred_x = pred_flow[:, : self.latent_channels]
+            pred_m = pred_flow[:, self.latent_channels :]
+            target_x = target_flow[:, : self.latent_channels]
+            target_m = target_flow[:, self.latent_channels :]
 
-        loss_img = F.mse_loss(pred_x, target_x)
-        loss_mask = F.mse_loss(pred_m, target_m)
-        loss = self.image_weight * loss_img + (1.0 - self.image_weight) * loss_mask
+            loss_img = F.mse_loss(pred_x, target_x)
+            loss_mask = F.mse_loss(pred_m, target_m)
+            loss = self.image_weight * loss_img + (1.0 - self.image_weight) * loss_mask
 
-        force_step = self.global_step + 1 >= self.config.train.max_steps
-        did_step = self.optimization.backward_step(loss, force_step=force_step)
-        if did_step:
+        result = self.optimization.backward_step(
+            loss,
+            metrics={
+                "loss": self.execution_context.metric_value(loss),
+                "loss_img": self.execution_context.metric_value(loss_img),
+                "loss_mask": self.execution_context.metric_value(loss_mask),
+            },
+            sample_count=int(image.shape[0]),
+        )
+        if result.did_optimizer_step:
             self.ema.update(self.model)
-
-        self.global_step += 1
-        return {
-            "loss": float(loss.detach().cpu().item()),
-            "loss_img": float(loss_img.detach().cpu().item()),
-            "loss_mask": float(loss_mask.detach().cpu().item()),
-            "lr": self.optimization.get_lr(),
-        }
+        return result
 
     @torch.inference_mode()
     def validation_step(self, batch: Batch) -> ScalarMetrics:
@@ -218,23 +247,25 @@ class SymmFlowLiteAdapter(MethodAdapter):
         semantic_map = batch["semantic_map"].to(self.device)
         mask_image = self._semantic_to_mask_image(semantic_map)
 
-        image_latent = self.autoencoder.encode_sample(image)
-        mask_latent = self._encode_mask_latent(mask_image)
-        state_t, target_flow, t = self._sample_flow_batch(image_latent, mask_latent)
-        pred_flow = self.model(state_t, t)
-
-        pred_x = pred_flow[:, : self.latent_channels]
-        pred_m = pred_flow[:, self.latent_channels :]
-        target_x = target_flow[:, : self.latent_channels]
-        target_m = target_flow[:, self.latent_channels :]
-
-        loss_img = F.mse_loss(pred_x, target_x)
-        loss_mask = F.mse_loss(pred_m, target_m)
-        loss = self.image_weight * loss_img + (1.0 - self.image_weight) * loss_mask
+        with self.execution_context.autocast():
+            image_latent = self.autoencoder.encode_sample(
+                image,
+                generator=self.execution_context.generator,
+            )
+            mask_latent = self._encode_mask_latent(mask_image)
+            state_t, target_flow, t = self._sample_flow_batch(image_latent, mask_latent)
+            pred_flow = self.model(state_t, t)
+            pred_x = pred_flow[:, : self.latent_channels]
+            pred_m = pred_flow[:, self.latent_channels :]
+            target_x = target_flow[:, : self.latent_channels]
+            target_m = target_flow[:, self.latent_channels :]
+            loss_img = F.mse_loss(pred_x, target_x)
+            loss_mask = F.mse_loss(pred_m, target_m)
+            loss = self.image_weight * loss_img + (1.0 - self.image_weight) * loss_mask
         return {
-            "loss": float(loss.detach().cpu().item()),
-            "loss_img": float(loss_img.detach().cpu().item()),
-            "loss_mask": float(loss_mask.detach().cpu().item()),
+            "loss": self.execution_context.metric_value(loss),
+            "loss_img": self.execution_context.metric_value(loss_img),
+            "loss_mask": self.execution_context.metric_value(loss_mask),
         }
 
     @torch.inference_mode()
@@ -255,7 +286,9 @@ class SymmFlowLiteAdapter(MethodAdapter):
             semantic_map = batch["semantic_map"].to(self.device)
             mask_image = self._semantic_to_mask_image(semantic_map)
 
-            mask_latent = self._encode_mask_latent(mask_image)
+            with self.execution_context.autocast():
+                mask_latent = self._encode_mask_latent(mask_image)
+            mask_latent = mask_latent.float()
 
             batch_size, _, height, width = semantic_map.shape
             latent_height, latent_width = max(height // 8, 1), max(width // 8, 1)
@@ -267,7 +300,8 @@ class SymmFlowLiteAdapter(MethodAdapter):
                 initial_noise,
                 shape=(batch_size, self.latent_channels, latent_height, latent_width),
                 device=self.device,
-                dtype=mask_latent.dtype,
+                dtype=torch.float32,
+                generator=self.execution_context.generator,
             )
             sampler = resolve_sampler(
                 self.config.method.name,
@@ -283,7 +317,9 @@ class SymmFlowLiteAdapter(MethodAdapter):
                     device=self.device,
                     dtype=current_state.dtype,
                 )
-                return self.model(current_state, timesteps)
+                with self.execution_context.autocast():
+                    velocity = self.model(current_state, timesteps)
+                return velocity.to(dtype=current_state.dtype)
 
             state = run_flow_sampling(
                 sampler=sampler,
@@ -292,58 +328,20 @@ class SymmFlowLiteAdapter(MethodAdapter):
                 velocity_fn=_velocity_fn,
             )
 
-            generated_image = self.autoencoder.decode(state[:, : self.latent_channels])
-            generated_image = torch.clamp(generated_image, -1.0, 1.0)
-            return {"generated_image": generated_image.detach().cpu()}
+            with self.execution_context.autocast():
+                generated_image = self.autoencoder.decode(state[:, : self.latent_channels])
+                generated_image = torch.clamp(generated_image, -1.0, 1.0)
+            return {"generated_image": generated_image.detach().float().cpu()}
         finally:
             if apply_ema:
                 self.ema.restore(self.model)
 
-    def load_checkpoint(
-        self,
-        checkpoint_path: str,
-        *,
-        load_training_state: bool = True,
-    ) -> None:
-        path = Path(checkpoint_path)
-        checkpoint = torch.load(path, map_location="cpu", weights_only=True)
-        load_autoencoder_state_if_present(
-            checkpoint=checkpoint,
-            autoencoder=self.autoencoder,
-            freeze_vae=self.freeze_vae,
-        )
-        self.model.load_state_dict(checkpoint["model"])
-        if load_training_state:
-            self.optimizer.load_state_dict(checkpoint["optimizer"])
-            self.optimization.load_state_dict(checkpoint["optimization"])
-        self.ema.load_from_checkpoint(
-            checkpoint,
-            device=self.device if load_training_state else None,
-        )
-        self.global_step = int(checkpoint.get("global_step", 0))
 
-    def save_checkpoint(self, checkpoint_path: str) -> None:
-        path = Path(checkpoint_path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        checkpoint = {
-            "model": self.model.state_dict(),
-            "optimizer": self.optimizer.state_dict(),
-            "optimization": self.optimization.state_dict(),
-            "ema": self.ema.to_checkpoint(),
-            "global_step": self.global_step,
-            "method": self.config.method.name,
-            "freeze_vae": self.freeze_vae,
-        }
-        save_autoencoder_state_if_trainable(
-            checkpoint=checkpoint,
-            autoencoder=self.autoencoder,
-            freeze_vae=self.freeze_vae,
-        )
-        torch.save(checkpoint, path)
-
-
-def _build_symmflow_lite_adapter(config: ExperimentConfig) -> SymmFlowLiteAdapter:
-    return SymmFlowLiteAdapter(config=config)
+def _build_symmflow_lite_adapter(
+    config: ExperimentConfig,
+    execution_context: ExecutionContext,
+) -> SymmFlowLiteAdapter:
+    return SymmFlowLiteAdapter(config=config, execution_context=execution_context)
 
 
 register_method("symmflow_lite", _build_symmflow_lite_adapter)

@@ -7,6 +7,7 @@ import torch.nn.functional as F
 from diffusers import UNet2DConditionModel
 from pydantic import ValidationError
 
+from tests.execution_helpers import build_cpu_execution_context
 from usimgen.config.schema import (
     DataConfig,
     ExperimentConfig,
@@ -33,6 +34,8 @@ class _DummyLatentAutoencoder(torch.nn.Module):
         self._latent_channels = 4
         self.image_channels = image_channels
         self.scale = torch.nn.Parameter(torch.tensor(1.0), requires_grad=False)
+        self.last_decode_input_dtype: torch.dtype | None = None
+        self.last_decode_output_dtype: torch.dtype | None = None
         self.vae = SimpleNamespace(
             config=SimpleNamespace(
                 latent_channels=4,
@@ -41,7 +44,13 @@ class _DummyLatentAutoencoder(torch.nn.Module):
             )
         )
 
-    def encode(self, image: torch.Tensor) -> torch.Tensor:
+    def encode(
+        self,
+        image: torch.Tensor,
+        *,
+        generator: torch.Generator | None = None,
+    ) -> torch.Tensor:
+        del generator
         down = F.interpolate(
             image,
             size=(max(image.shape[2] // 8, 1), max(image.shape[3] // 8, 1)),
@@ -61,12 +70,15 @@ class _DummyLatentAutoencoder(torch.nn.Module):
         return down[:, : self._latent_channels, :, :]
 
     def decode(self, latent: torch.Tensor) -> torch.Tensor:
+        self.last_decode_input_dtype = latent.dtype
         up = F.interpolate(
             latent[:, : self.image_channels, :, :],
             scale_factor=8,
             mode="nearest",
         )
-        return up.clamp(-1.0, 1.0)
+        output = up.clamp(-1.0, 1.0)
+        self.last_decode_output_dtype = output.dtype
+        return output
 
     @property
     def latent_channels(self) -> int:
@@ -193,7 +205,7 @@ def _build_adapter(
         context_path,
         ema_enabled=ema_enabled,
     )
-    return build_method_adapter(config)
+    return build_method_adapter(config, build_cpu_execution_context())
 
 
 def _make_batch(batch_size: int = 1, image_size: int = 64) -> dict[str, torch.Tensor]:
@@ -232,16 +244,18 @@ def test_controlnet_adapter_train_and_infer_contract(
     assert adapter.model.conditioning_scale == 0.75
 
     batch = _make_batch()
-    metrics = adapter.train_step(batch)
+    metrics = adapter.train_step(batch).metrics
     assert "loss" in metrics
     assert isinstance(metrics["loss"], float)
 
-    initial_noise = torch.zeros(1, 4, 8, 8)
+    initial_noise = torch.zeros(1, 4, 8, 8, dtype=torch.float64)
     outputs = adapter.infer(batch, initial_noise=initial_noise)
     assert "generated_image" in outputs
     generated = outputs["generated_image"]
     assert generated.shape == (1, 3, 64, 64)
     assert generated.dtype == torch.float32
+    assert adapter.autoencoder.last_decode_input_dtype == torch.float32
+    assert adapter.autoencoder.last_decode_output_dtype == torch.float32
 
 
 @pytest.mark.parametrize("image_size", [64, 128, 256])
@@ -344,7 +358,6 @@ def test_optimizer_gradient_clipping_and_ema_target_only_controlnet(
 
     assert optimizer_ids == controlnet_ids
     assert optimizer_ids.isdisjoint(base_unet_ids)
-    assert adapter.optimization.model is adapter.model.controlnet
     assert set(adapter.ema._shadow) == {
         key
         for key, value in adapter.model.controlnet.state_dict().items()
@@ -550,29 +563,38 @@ def test_controlnet_checkpoint_contains_only_controlnet_and_validates_metadata(
 ) -> None:
     adapter = _build_adapter(tmp_path / "first", monkeypatch, ema_enabled=True)
     checkpoint_path = tmp_path / "controlnet.pt"
-    adapter.global_step = 7
+    optimization_state = adapter.optimization.state_dict()
+    optimization_state.update(micro_step=7, optimizer_step=7, samples_seen=7)
+    adapter.optimization.load_state_dict(optimization_state)
     adapter.save_checkpoint(str(checkpoint_path))
 
     checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
     assert set(checkpoint) >= {
-        "controlnet",
+        "format_version",
+        "model_modules",
         "optimizer",
-        "optimization",
+        "optimization_state",
         "ema",
-        "global_step",
-        "metadata",
+        "method_extra_state",
     }
     assert "model" not in checkpoint
     assert "autoencoder" not in checkpoint
-    assert all(not key.startswith("base_unet.") for key in checkpoint["controlnet"])
-    assert checkpoint["global_step"] == 7
-    assert checkpoint["metadata"]["base_unet"]["source"] == str(
-        (tmp_path / "first" / "base_unet").resolve()
+    assert set(checkpoint["model_modules"]) == {"controlnet"}
+    assert all(
+        not key.startswith("base_unet.") for key in checkpoint["model_modules"]["controlnet"]
     )
+    assert checkpoint["micro_step"] == 7
+    assert checkpoint["optimizer_step"] == 7
+    assert checkpoint["samples_seen"] == 7
+    metadata = checkpoint["method_extra_state"]["controlnet_metadata"]
+    assert metadata["base_unet"]["source"] == str((tmp_path / "first" / "base_unet").resolve())
 
-    matching_adapter = build_method_adapter(adapter.config)
+    matching_adapter = build_method_adapter(
+        adapter.config,
+        build_cpu_execution_context(),
+    )
     matching_adapter.load_checkpoint(str(checkpoint_path))
-    assert matching_adapter.global_step == 7
+    assert matching_adapter.get_training_progress() == adapter.get_training_progress()
 
     other_unet_path, other_context_path, _ = _save_tiny_base_unet(
         tmp_path / "second",
@@ -584,7 +606,10 @@ def test_controlnet_checkpoint_contains_only_controlnet_and_validates_metadata(
         other_context_path,
         ema_enabled=True,
     )
-    mismatched_adapter = build_method_adapter(mismatched_config)
+    mismatched_adapter = build_method_adapter(
+        mismatched_config,
+        build_cpu_execution_context(),
+    )
     with pytest.raises(ValueError, match="識別情報"):
         mismatched_adapter.load_checkpoint(str(checkpoint_path), load_training_state=False)
 

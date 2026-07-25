@@ -333,3 +333,28 @@ def test_run_infer_rejects_insufficient_dataset_without_publishing_manifest(
     assert adapter.seen_batch_sizes == [3]
     assert not (config.infer.output_dir / "manifest.jsonl").exists()
     assert not (config.infer.output_dir / ".manifest.jsonl.tmp").exists()
+
+
+def test_run_infer_rejects_fp16_on_cpu_before_output_or_model_build(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = _build_config(tmp_path)
+    config.train.mixed_precision = "fp16"
+    monkeypatch.setattr(
+        infer_runner,
+        "resolve_execution_device",
+        lambda: torch.device("cpu"),
+    )
+
+    def _unexpected_call(*args, **kwargs):
+        del args, kwargs
+        raise AssertionError("精度検証前にデータまたはアダプターを構築しました")
+
+    monkeypatch.setattr(infer_runner, "build_dataloader", _unexpected_call)
+    monkeypatch.setattr(infer_runner, "build_method_adapter", _unexpected_call)
+
+    with pytest.raises(ValueError, match="CUDA"):
+        infer_runner.run_infer(config)
+
+    assert not config.infer.output_dir.exists()

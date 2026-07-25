@@ -3,18 +3,20 @@ from dataclasses import dataclass
 import torch
 
 from usimgen.config.schema import ExperimentConfig
-from usimgen.core.interfaces import Batch, MethodAdapter, ScalarMetrics
+from usimgen.core.execution import ExecutionContext
+from usimgen.core.interfaces import Batch, MethodAdapter, ScalarMetrics, TrainStepResult
 from usimgen.core.registry import register_method
 
 
 @dataclass
 class PlaceholderAdapter(MethodAdapter):
     config: ExperimentConfig
+    execution_context: ExecutionContext
 
     def build(self) -> None:
         return
 
-    def train_step(self, batch: Batch) -> ScalarMetrics:
+    def train_step(self, batch: Batch) -> TrainStepResult:
         raise NotImplementedError(
             f"{self.config.method.name} adapter is not implemented yet. "
             "Implement this under src/usimgen/methods/<method_name>/."
@@ -58,8 +60,11 @@ class PlaceholderAdapter(MethodAdapter):
         )
 
 
-def _build_placeholder(config: ExperimentConfig) -> PlaceholderAdapter:
-    return PlaceholderAdapter(config=config)
+def _build_placeholder(
+    config: ExperimentConfig,
+    execution_context: ExecutionContext,
+) -> PlaceholderAdapter:
+    return PlaceholderAdapter(config=config, execution_context=execution_context)
 
 
 for method_name in []:

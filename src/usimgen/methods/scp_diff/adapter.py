@@ -1,11 +1,11 @@
 from dataclasses import dataclass, field
-from pathlib import Path
 
 import torch
 import torch.nn.functional as F
 
 from usimgen.config.schema import ExperimentConfig
-from usimgen.core.interfaces import Batch, ScalarMetrics
+from usimgen.core.execution import ExecutionContext
+from usimgen.core.interfaces import Batch, ScalarMetrics, TrainStepResult
 from usimgen.core.registry import register_method
 from usimgen.infer.noise import resolve_initial_noise
 from usimgen.infer.solvers import (
@@ -27,7 +27,6 @@ class SCPDiffAdapter(ControlNetAdapter):
     prior_diffusion_step: int = field(default=999, init=False)
     prior_statistics: SCPPriorStatistics | None = field(default=None, init=False)
     actual_prior_timestep: int | None = field(default=None, init=False)
-    prior_generator: torch.Generator | None = field(default=None, init=False)
 
     def build(self) -> None:
         infer_config = self.config.infer
@@ -119,14 +118,7 @@ class SCPDiffAdapter(ControlNetAdapter):
         return resized[:, 0].to(dtype=torch.long)
 
     def _prior_generator(self) -> torch.Generator:
-        if self.prior_generator is None:
-            self.prior_generator = torch.Generator(device=self.device)
-            infer_config = self.config.infer
-            if infer_config is not None and infer_config.seed is not None:
-                self.prior_generator.manual_seed(infer_config.seed)
-            else:
-                self.prior_generator.seed()
-        return self.prior_generator
+        return self.execution_context.generator
 
     def _sample_prior_x0(
         self,
@@ -264,7 +256,7 @@ class SCPDiffAdapter(ControlNetAdapter):
         self.actual_prior_timestep = int(training_timestep.item())
         return eligible, training_timestep
 
-    def train_step(self, batch: Batch) -> ScalarMetrics:
+    def train_step(self, batch: Batch) -> TrainStepResult:
         del batch
         raise NotImplementedError("SCP-Diffは推論専用であり、学習には対応していません")
 
@@ -329,8 +321,8 @@ class SCPDiffAdapter(ControlNetAdapter):
                         initial_noise,
                         shape=latent_shape,
                         device=self.device,
-                        dtype=semantic_map.dtype,
-                        generator=self.inference_generator,
+                        dtype=torch.float32,
+                        generator=self.execution_context.generator,
                     )
                     * scheduler.init_noise_sigma
                 )
@@ -340,7 +332,7 @@ class SCPDiffAdapter(ControlNetAdapter):
                 prior_x0 = self._sample_prior_x0(
                     batch.get("mask_index"),
                     shape=latent_shape,
-                    dtype=semantic_map.dtype,
+                    dtype=torch.float32,
                     generator=generator,
                 )
                 inference_timesteps, actual_timestep = self._resolve_prior_timesteps(scheduler)
@@ -349,14 +341,14 @@ class SCPDiffAdapter(ControlNetAdapter):
                         latent_shape,
                         generator=generator,
                         device=self.device,
-                        dtype=semantic_map.dtype,
+                        dtype=torch.float32,
                     )
                 else:
                     diffusion_noise = resolve_initial_noise(
                         initial_noise,
                         shape=latent_shape,
                         device=self.device,
-                        dtype=semantic_map.dtype,
+                        dtype=torch.float32,
                     )
                 timestep_batch = actual_timestep.to(self.device).expand(batch_size)
                 latents = self.noise_scheduler.add_noise(
@@ -370,22 +362,28 @@ class SCPDiffAdapter(ControlNetAdapter):
                 timestep: torch.Tensor,
             ) -> torch.Tensor:
                 timestep_batch = timestep.to(self.device).expand(batch_size)
-                return self.model(current_latents, timestep_batch, semantic_map)
+                with self.execution_context.autocast():
+                    prediction = self.model(current_latents, timestep_batch, semantic_map)
+                return prediction.to(dtype=current_latents.dtype)
 
             latents = run_diffusion_sampling(
                 sampler=sampler,
                 scheduler=scheduler,
                 latents=latents,
                 predict_noise=_predict_noise,
-                generator=self.inference_generator,
+                generator=self.execution_context.generator,
                 eta=float(infer_config.eta),
                 timesteps=inference_timesteps,
             )
-            generated_image = self.autoencoder.decode(latents).clamp(-1.0, 1.0)
-            return {"generated_image": generated_image.detach().cpu()}
+            with self.execution_context.autocast():
+                generated_image = self.autoencoder.decode(latents).clamp(-1.0, 1.0)
+            return {"generated_image": generated_image.detach().float().cpu()}
         finally:
             if apply_ema:
                 self.ema.restore(self.model.controlnet)
+
+    def checkpoint_method_name(self) -> str:
+        return "controlnet"
 
     def load_checkpoint(
         self,
@@ -394,32 +392,21 @@ class SCPDiffAdapter(ControlNetAdapter):
         load_training_state: bool = True,
     ) -> None:
         del load_training_state
-        checkpoint = torch.load(
-            Path(checkpoint_path),
-            map_location="cpu",
-            weights_only=True,
+        super().load_checkpoint(
+            checkpoint_path,
+            load_training_state=False,
         )
-        if checkpoint.get("method") != "controlnet":
-            raise ValueError(
-                "SCP-Diffと互換性があるのはmethod=controlnetのチェックポイントだけです"
-            )
-        checkpoint_metadata = checkpoint.get("metadata")
-        if checkpoint_metadata != self.checkpoint_metadata:
-            raise ValueError(
-                "チェックポイントの基底UNet・固定コンテキスト・VAE・設定識別情報が"
-                "現在の構成と一致しません"
-            )
-        self.model.controlnet.load_state_dict(checkpoint["controlnet"])
-        self.ema.load_from_checkpoint(checkpoint)
-        self.global_step = int(checkpoint.get("global_step", 0))
 
     def save_checkpoint(self, checkpoint_path: str) -> None:
         del checkpoint_path
         raise NotImplementedError("SCP-Diffは推論専用であり、チェックポイントを保存しません")
 
 
-def _build_scp_diff_adapter(config: ExperimentConfig) -> SCPDiffAdapter:
-    return SCPDiffAdapter(config=config)
+def _build_scp_diff_adapter(
+    config: ExperimentConfig,
+    execution_context: ExecutionContext,
+) -> SCPDiffAdapter:
+    return SCPDiffAdapter(config=config, execution_context=execution_context)
 
 
 register_method("scp_diff", _build_scp_diff_adapter)

@@ -36,12 +36,26 @@ class LatentAutoencoder(nn.Module):
         image_for_vae = convert_tensor_image_channels(image, 3)
         return self.vae.encode(image_for_vae).latent_dist
 
-    def encode(self, image: torch.Tensor) -> torch.Tensor:
-        return self.encode_sample(image)
+    def encode(
+        self,
+        image: torch.Tensor,
+        *,
+        generator: torch.Generator | None = None,
+    ) -> torch.Tensor:
+        return self.encode_sample(image, generator=generator)
 
-    def encode_sample(self, image: torch.Tensor) -> torch.Tensor:
+    def encode_sample(
+        self,
+        image: torch.Tensor,
+        *,
+        generator: torch.Generator | None = None,
+    ) -> torch.Tensor:
         posterior = self._encode_distribution(image)
-        return posterior.sample() * self.scaling_factor
+        if generator is None:
+            sample = posterior.sample()
+        else:
+            sample = posterior.sample(generator=generator)
+        return sample * self.scaling_factor
 
     def encode_mode(self, image: torch.Tensor) -> torch.Tensor:
         posterior = self._encode_distribution(image)

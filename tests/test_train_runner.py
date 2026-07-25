@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
+import torch
 
 from usimgen.config.schema import (
     DataConfig,
@@ -10,42 +11,80 @@ from usimgen.config.schema import (
     MethodConfig,
     TrainConfig,
 )
+from usimgen.core.interfaces import TrainingProgress, TrainStepResult
 from usimgen.runners import benchmark as benchmark_runner
 from usimgen.runners import train as train_runner
 
 
 class _DummyAdapter:
-    def __init__(self) -> None:
+    def __init__(self, *, gradient_accumulation_steps: int = 1) -> None:
         self.seen: list[int] = []
         self.saved: list[str] = []
         self.loaded: list[str] = []
-        self.global_step = 0
-        self.resume_to_step = 0
+        self.gradient_accumulation_steps = gradient_accumulation_steps
+        self.micro_step = 0
+        self.optimizer_step = 0
+        self.samples_seen = 0
+        self.resume_to_progress = TrainingProgress(0, 0, 0)
 
-    def train_step(self, batch: int) -> dict[str, float]:
+    def train_step(self, batch: int) -> TrainStepResult:
         self.seen.append(batch)
-        self.global_step += 1
-        return {"loss": float(batch)}
+        self.micro_step += 1
+        self.samples_seen += 1
+        did_optimizer_step = self.micro_step % self.gradient_accumulation_steps == 0
+        if did_optimizer_step:
+            self.optimizer_step += 1
+        return TrainStepResult(
+            metrics={"loss": float(batch)} if did_optimizer_step else {},
+            did_optimizer_step=did_optimizer_step,
+            micro_step=self.micro_step,
+            optimizer_step=self.optimizer_step,
+            samples_seen=self.samples_seen,
+        )
 
     def validation_step(self, batch: int) -> dict[str, float]:
         return {"loss": float(batch)}
 
-    def load_checkpoint(self, checkpoint_path: str) -> None:
+    def load_checkpoint(
+        self,
+        checkpoint_path: str,
+        *,
+        load_training_state: bool = True,
+    ) -> dict | None:
+        assert load_training_state
         self.loaded.append(checkpoint_path)
-        self.global_step = self.resume_to_step
+        self.micro_step = self.resume_to_progress.micro_step
+        self.optimizer_step = self.resume_to_progress.optimizer_step
+        self.samples_seen = self.resume_to_progress.samples_seen
+        return None
 
-    def save_checkpoint(self, checkpoint_path: str) -> None:
+    def save_checkpoint(
+        self,
+        checkpoint_path: str,
+        *,
+        data_sampler_state: dict | None = None,
+    ) -> None:
+        del data_sampler_state
         self.saved.append(checkpoint_path)
 
     def infer(self, batch, use_ema: bool | None = None):  # pragma: no cover
         del use_ema
         raise NotImplementedError
 
-    def get_global_step(self) -> int:
-        return self.global_step
+    def get_training_progress(self) -> TrainingProgress:
+        return TrainingProgress(
+            micro_step=self.micro_step,
+            optimizer_step=self.optimizer_step,
+            samples_seen=self.samples_seen,
+        )
 
 
-def _build_config(tmp_path: Path, *, max_steps: int) -> ExperimentConfig:
+def _build_config(
+    tmp_path: Path,
+    *,
+    max_steps: int,
+    gradient_accumulation_steps: int = 1,
+) -> ExperimentConfig:
     return ExperimentConfig(
         experiment_name="test_train_runner",
         method=MethodConfig(name="sdm", params={}),
@@ -60,6 +99,7 @@ def _build_config(tmp_path: Path, *, max_steps: int) -> ExperimentConfig:
         train=TrainConfig(
             output_dir=tmp_path / "out",
             max_steps=max_steps,
+            gradient_accumulation_steps=gradient_accumulation_steps,
             log_every=1,
             save_every=2,
             learning_rate=1e-4,
@@ -69,16 +109,43 @@ def _build_config(tmp_path: Path, *, max_steps: int) -> ExperimentConfig:
     )
 
 
-def test_run_train_reiterates_dataloader_until_max_steps(tmp_path: Path, monkeypatch) -> None:
-    adapter = _DummyAdapter()
+def test_run_train_rejects_fp16_on_cpu_before_data_or_adapter_build(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = _build_config(tmp_path, max_steps=1)
+    config.train.mixed_precision = "fp16"
+    monkeypatch.setattr(
+        train_runner,
+        "resolve_execution_device",
+        lambda: torch.device("cpu"),
+    )
+
+    def _unexpected_call(*args, **kwargs):
+        del args, kwargs
+        raise AssertionError("精度検証前にデータまたはアダプターを構築しました")
+
+    monkeypatch.setattr(train_runner, "build_dataloader", _unexpected_call)
+    monkeypatch.setattr(train_runner, "build_method_adapter", _unexpected_call)
+
+    with pytest.raises(ValueError, match="CUDA"):
+        train_runner.run_train(config)
+
+
+def test_run_train_counts_max_steps_as_optimizer_updates(tmp_path: Path, monkeypatch) -> None:
+    adapter = _DummyAdapter(gradient_accumulation_steps=2)
     monkeypatch.setattr(train_runner, "build_dataloader", lambda *args, **kwargs: [1, 2])
     monkeypatch.setattr(train_runner, "build_method_adapter", lambda *args, **kwargs: adapter)
 
-    config = _build_config(tmp_path, max_steps=5)
+    config = _build_config(tmp_path, max_steps=3, gradient_accumulation_steps=2)
     train_runner.run_train(config)
 
-    assert len(adapter.seen) == 5
-    assert adapter.seen == [1, 2, 1, 2, 1]
+    assert adapter.seen == [1, 2, 1, 2, 1, 2]
+    assert adapter.get_training_progress() == TrainingProgress(
+        micro_step=6,
+        optimizer_step=3,
+        samples_seen=6,
+    )
 
 
 def test_run_train_rejects_scp_diff_before_data_or_model_build(tmp_path: Path, monkeypatch) -> None:
@@ -97,8 +164,9 @@ def test_run_train_rejects_scp_diff_before_data_or_model_build(tmp_path: Path, m
 
 
 def test_run_train_triggers_preview_on_save_every(tmp_path: Path, monkeypatch) -> None:
-    adapter = _DummyAdapter()
+    adapter = _DummyAdapter(gradient_accumulation_steps=2)
     preview_calls: list[int] = []
+    logged_steps: list[int] = []
 
     class _DummyPreviewGenerator:
         def __init__(self, *, config, output_dir) -> None:
@@ -115,7 +183,8 @@ def test_run_train_triggers_preview_on_save_every(tmp_path: Path, monkeypatch) -
         def log_metrics(
             self, *, step: int, metrics: dict[str, float], prefix: str = "train"
         ) -> None:
-            del step, metrics, prefix
+            del metrics, prefix
+            logged_steps.append(step)
 
         def close(self) -> None:
             return
@@ -125,19 +194,25 @@ def test_run_train_triggers_preview_on_save_every(tmp_path: Path, monkeypatch) -
     monkeypatch.setattr(train_runner, "TrainPreviewGenerator", _DummyPreviewGenerator)
     monkeypatch.setattr(train_runner, "TrainTensorBoardLogger", _DummyLogger)
 
-    config = _build_config(tmp_path, max_steps=5)
+    config = _build_config(tmp_path, max_steps=3, gradient_accumulation_steps=2)
     config.train.preview_enabled = True
     config.train.tensorboard_enabled = True
     train_runner.run_train(config)
 
-    assert preview_calls == [2, 4]
+    assert adapter.seen == [1, 2, 1, 2, 1, 2]
+    assert logged_steps == [1, 2, 3]
+    assert preview_calls == [2]
 
 
 def test_run_train_resumes_from_checkpoint_and_uses_resumed_step(
     tmp_path: Path, monkeypatch
 ) -> None:
-    adapter = _DummyAdapter()
-    adapter.resume_to_step = 3
+    adapter = _DummyAdapter(gradient_accumulation_steps=2)
+    adapter.resume_to_progress = TrainingProgress(
+        micro_step=6,
+        optimizer_step=3,
+        samples_seen=6,
+    )
     preview_calls: list[int] = []
 
     class _DummyPreviewGenerator:
@@ -165,7 +240,7 @@ def test_run_train_resumes_from_checkpoint_and_uses_resumed_step(
     monkeypatch.setattr(train_runner, "TrainPreviewGenerator", _DummyPreviewGenerator)
     monkeypatch.setattr(train_runner, "TrainTensorBoardLogger", _DummyLogger)
 
-    config = _build_config(tmp_path, max_steps=5)
+    config = _build_config(tmp_path, max_steps=5, gradient_accumulation_steps=2)
     config.train.preview_enabled = True
     config.train.tensorboard_enabled = True
     config.train.resume_checkpoint_path = tmp_path / "resume.pt"
@@ -173,7 +248,12 @@ def test_run_train_resumes_from_checkpoint_and_uses_resumed_step(
     train_runner.run_train(config)
 
     assert adapter.loaded == [str(config.train.resume_checkpoint_path)]
-    assert adapter.seen == [1, 2]
+    assert adapter.seen == [1, 2, 1, 2]
+    assert adapter.get_training_progress() == TrainingProgress(
+        micro_step=10,
+        optimizer_step=5,
+        samples_seen=10,
+    )
     assert preview_calls == [4]
     assert any(path.endswith("step_00000004.pt") for path in adapter.saved)
 
@@ -297,7 +377,7 @@ def test_run_train_rejects_latest_best_without_validation(tmp_path: Path) -> Non
 
 
 def test_run_train_triggers_validation_on_schedule(tmp_path: Path, monkeypatch) -> None:
-    adapter = _DummyAdapter()
+    adapter = _DummyAdapter(gradient_accumulation_steps=2)
     validation_calls: list[int] = []
     logged_prefixes: list[str] = []
 
@@ -339,11 +419,12 @@ def test_run_train_triggers_validation_on_schedule(tmp_path: Path, monkeypatch) 
     monkeypatch.setattr(train_runner, "TrainValidationMonitor", _DummyValidationMonitor)
     monkeypatch.setattr(train_runner, "TrainTensorBoardLogger", _DummyLogger)
 
-    config = _build_config(tmp_path, max_steps=5)
+    config = _build_config(tmp_path, max_steps=5, gradient_accumulation_steps=2)
     config.train.validation_every = 2
     train_runner.run_train(config)
 
     assert validation_calls == [2, 4]
+    assert len(adapter.seen) == 10
     assert "validation" in logged_prefixes
 
 

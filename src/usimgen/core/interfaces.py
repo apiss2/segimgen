@@ -1,11 +1,37 @@
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
 
 import torch
 
 BatchValue = torch.Tensor | list[str]
 Batch = dict[str, BatchValue]
 ScalarMetrics = dict[str, float]
+
+
+@dataclass(frozen=True, slots=True)
+class TrainingProgress:
+    micro_step: int
+    optimizer_step: int
+    samples_seen: int
+
+
+@dataclass(frozen=True, slots=True)
+class TrainStepResult:
+    metrics: ScalarMetrics
+    did_optimizer_step: bool
+    micro_step: int
+    optimizer_step: int
+    samples_seen: int
+
+    @property
+    def progress(self) -> TrainingProgress:
+        return TrainingProgress(
+            micro_step=self.micro_step,
+            optimizer_step=self.optimizer_step,
+            samples_seen=self.samples_seen,
+        )
 
 
 def resolve_batch_size(batch: Mapping[str, BatchValue]) -> int:
@@ -50,7 +76,7 @@ class MethodAdapter(ABC):
         pass
 
     @abstractmethod
-    def train_step(self, batch: Batch) -> ScalarMetrics:
+    def train_step(self, batch: Batch) -> TrainStepResult:
         pass
 
     @abstractmethod
@@ -67,18 +93,65 @@ class MethodAdapter(ABC):
     ) -> dict[str, torch.Tensor]:
         pass
 
-    @abstractmethod
     def load_checkpoint(
         self,
         checkpoint_path: str,
         *,
         load_training_state: bool = True,
+    ) -> dict[str, Any] | None:
+        from usimgen.methods.common.checkpoint import CheckpointManager
+
+        return CheckpointManager(self).load(
+            checkpoint_path,
+            load_training_state=load_training_state,
+        )
+
+    def save_checkpoint(
+        self,
+        checkpoint_path: str,
+        *,
+        data_sampler_state: Mapping[str, Any] | None = None,
     ) -> None:
-        pass
+        from usimgen.methods.common.checkpoint import CheckpointManager
 
-    @abstractmethod
-    def save_checkpoint(self, checkpoint_path: str) -> None:
-        pass
+        CheckpointManager(self).save(
+            checkpoint_path,
+            data_sampler_state=data_sampler_state,
+        )
 
-    def get_global_step(self) -> int:
-        return int(getattr(self, "global_step", 0))
+    def checkpoint_method_name(self) -> str:
+        return self.config.method.name
+
+    def checkpoint_model_config(self) -> dict[str, Any]:
+        from usimgen.methods.common.checkpoint import build_model_config
+
+        return build_model_config(
+            self.config,
+            method_name=self.checkpoint_method_name(),
+        )
+
+    def checkpoint_model_modules(self) -> Mapping[str, torch.nn.Module]:
+        modules: dict[str, torch.nn.Module] = {"model": self.model}
+        autoencoder = getattr(self, "autoencoder", None)
+        if autoencoder is not None and not getattr(self, "freeze_vae", True):
+            modules["autoencoder"] = autoencoder
+        return modules
+
+    def checkpoint_method_extra_state(self) -> dict[str, Any]:
+        return {}
+
+    def load_checkpoint_method_extra_state(
+        self,
+        state: Mapping[str, Any],
+        *,
+        load_training_state: bool,
+    ) -> None:
+        del load_training_state
+        if state:
+            raise ValueError("この手法はmethod_extra_stateを持ちません")
+
+    def get_training_progress(self) -> TrainingProgress:
+        optimization = getattr(self, "optimization", None)
+        if optimization is None:
+            return TrainingProgress(micro_step=0, optimizer_step=0, samples_seen=0)
+        return optimization.get_training_progress()
