@@ -179,7 +179,8 @@ def test_symmflow_lite_adapter_train_and_infer_contract(tmp_path: Path, monkeypa
     assert "loss" in metrics
     assert isinstance(metrics["loss"], float)
 
-    outputs = adapter.infer(batch)
+    initial_noise = torch.zeros(1, 4, 8, 8)
+    outputs = adapter.infer(batch, initial_noise=initial_noise)
     generated = outputs["generated_image"]
     assert generated.shape == (1, 3, 64, 64)
     assert generated.dtype == torch.float32

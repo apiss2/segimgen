@@ -8,6 +8,7 @@ from diffusers import DDIMScheduler, DDPMScheduler
 from usimgen.config.schema import ExperimentConfig
 from usimgen.core.interfaces import Batch, MethodAdapter, ScalarMetrics
 from usimgen.core.registry import register_method
+from usimgen.infer.noise import resolve_initial_noise
 from usimgen.infer.solvers import resolve_sampler, run_diffusion_sampling
 from usimgen.methods.common.ema import ModuleEMA
 from usimgen.methods.common.optimization import TrainOptimizationController
@@ -214,7 +215,13 @@ class SDMAdapter(MethodAdapter):
         return {"loss": float(loss.detach().cpu().item())}
 
     @torch.inference_mode()
-    def infer(self, batch: Batch, use_ema: bool | None = None) -> dict[str, torch.Tensor]:
+    def infer(
+        self,
+        batch: Batch,
+        use_ema: bool | None = None,
+        *,
+        initial_noise: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor]:
         self.model.eval()
         apply_ema = self.ema_use_for_infer if use_ema is None else use_ema
         if apply_ema:
@@ -235,9 +242,11 @@ class SDMAdapter(MethodAdapter):
 
             scheduler = self.noise_scheduler if sampler == "ddpm" else self.ddim_scheduler
             scheduler.set_timesteps(steps)
-            latents = torch.randn(
-                (batch_size, self.image_channels, height, width),
+            latents = resolve_initial_noise(
+                initial_noise,
+                shape=(batch_size, self.image_channels, height, width),
                 device=self.device,
+                dtype=semantic_map.dtype,
             )
             eta = 0.0
             if self.config.infer is not None:

@@ -154,7 +154,16 @@ class SemFlowAdapter(MethodAdapter):
         return {"loss": float(loss.detach().cpu().item())}
 
     @torch.inference_mode()
-    def infer(self, batch: Batch, use_ema: bool | None = None) -> dict[str, torch.Tensor]:
+    def infer(
+        self,
+        batch: Batch,
+        use_ema: bool | None = None,
+        *,
+        initial_noise: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor]:
+        if initial_noise is not None:
+            raise ValueError("SemFlow はノイズではなくマスク潜在表現を初期状態として使用します")
+
         self.model.eval()
         self.autoencoder.eval()
         apply_ema = self.ema_use_for_infer if use_ema is None else use_ema

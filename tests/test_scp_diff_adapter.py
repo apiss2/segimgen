@@ -91,7 +91,8 @@ def test_scp_diff_adapter_train_and_infer_contract(tmp_path: Path, monkeypatch) 
     assert "loss" in metrics
     assert isinstance(metrics["loss"], float)
 
-    outputs = adapter.infer(batch)
+    initial_noise = torch.zeros(1, 4, 8, 8)
+    outputs = adapter.infer(batch, initial_noise=initial_noise)
     assert "generated_image" in outputs
     generated = outputs["generated_image"]
     assert generated.shape == (1, 3, 64, 64)

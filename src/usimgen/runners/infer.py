@@ -1,5 +1,8 @@
+import random
 from pathlib import Path
 
+import numpy as np
+import torch
 from torchvision.transforms import functional as TF
 
 from usimgen.config.schema import ExperimentConfig
@@ -18,13 +21,26 @@ def _save_generated_images(generated_image, output_dir: Path, offset: int) -> in
     return generated_image.shape[0]
 
 
+def _seed_inference(seed: int | None) -> None:
+    if seed is None:
+        return
+
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
 def run_infer(config: ExperimentConfig) -> int:
     if config.infer is None:
         raise ValueError("infer config is required for inference")
 
+    _seed_inference(config.infer.seed)
     dataloader = build_dataloader(
         config,
         split=config.infer.split,
+        seed=config.infer.seed,
         batch_size_override=config.infer.batch_size,
     )
     adapter = build_method_adapter(config)

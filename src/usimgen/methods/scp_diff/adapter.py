@@ -9,6 +9,7 @@ from diffusers import DDIMScheduler, DDPMScheduler
 from usimgen.config.schema import ExperimentConfig
 from usimgen.core.interfaces import Batch, MethodAdapter, ScalarMetrics
 from usimgen.core.registry import register_method
+from usimgen.infer.noise import resolve_initial_noise
 from usimgen.infer.solvers import resolve_sampler, run_diffusion_sampling
 from usimgen.methods.common.checkpoint import (
     load_autoencoder_state_if_present,
@@ -302,7 +303,13 @@ class SCPDiffAdapter(MethodAdapter):
         }
 
     @torch.inference_mode()
-    def infer(self, batch: Batch, use_ema: bool | None = None) -> dict[str, torch.Tensor]:
+    def infer(
+        self,
+        batch: Batch,
+        use_ema: bool | None = None,
+        *,
+        initial_noise: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor]:
         self.model.eval()
         self.autoencoder.eval()
         apply_ema = self.ema_use_for_infer if use_ema is None else use_ema
@@ -328,9 +335,11 @@ class SCPDiffAdapter(MethodAdapter):
             init_t = torch.zeros((batch_size,), device=self.device, dtype=torch.long)
             prior = self._build_mask_prior(semantic_map, init_t)
             latents = (
-                torch.randn(
-                    (batch_size, self.latent_channels, latent_height, latent_width),
+                resolve_initial_noise(
+                    initial_noise,
+                    shape=(batch_size, self.latent_channels, latent_height, latent_width),
                     device=self.device,
+                    dtype=prior.dtype,
                 )
                 + prior
             )

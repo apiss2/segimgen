@@ -7,6 +7,7 @@ import torch.nn.functional as F
 from usimgen.config.schema import ExperimentConfig
 from usimgen.core.interfaces import Batch, MethodAdapter, ScalarMetrics
 from usimgen.core.registry import register_method
+from usimgen.infer.noise import resolve_initial_noise
 from usimgen.infer.solvers import resolve_sampler, run_flow_sampling
 from usimgen.methods.common.checkpoint import (
     load_autoencoder_state_if_present,
@@ -243,7 +244,13 @@ class SymmFlowAdapter(MethodAdapter):
         }
 
     @torch.inference_mode()
-    def infer(self, batch: Batch, use_ema: bool | None = None) -> dict[str, torch.Tensor]:
+    def infer(
+        self,
+        batch: Batch,
+        use_ema: bool | None = None,
+        *,
+        initial_noise: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor]:
         self.model.eval()
         self.autoencoder.eval()
         apply_ema = self.ema_use_for_infer if use_ema is None else use_ema
@@ -262,9 +269,11 @@ class SymmFlowAdapter(MethodAdapter):
             steps = 20
             if self.config.infer is not None:
                 steps = self.config.infer.num_inference_steps
-            image_state = torch.randn(
-                (batch_size, self.latent_channels, latent_height, latent_width),
+            image_state = resolve_initial_noise(
+                initial_noise,
+                shape=(batch_size, self.latent_channels, latent_height, latent_width),
                 device=self.device,
+                dtype=mask_latent.dtype,
             )
             sampler = resolve_sampler(
                 self.config.method.name,

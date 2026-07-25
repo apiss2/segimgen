@@ -26,8 +26,14 @@ class PlaceholderAdapter(MethodAdapter):
             "Validation handling is pending."
         )
 
-    def infer(self, batch: Batch, use_ema: bool | None = None) -> dict[str, torch.Tensor]:
-        del use_ema
+    def infer(
+        self,
+        batch: Batch,
+        use_ema: bool | None = None,
+        *,
+        initial_noise: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor]:
+        del use_ema, initial_noise
         raise NotImplementedError(
             f"{self.config.method.name} adapter is not implemented yet. "
             "Implement this under src/usimgen/methods/<method_name>/."

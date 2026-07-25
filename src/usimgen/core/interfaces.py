@@ -20,7 +20,13 @@ class MethodAdapter(ABC):
         pass
 
     @abstractmethod
-    def infer(self, batch: Batch, use_ema: bool | None = None) -> dict[str, torch.Tensor]:
+    def infer(
+        self,
+        batch: Batch,
+        use_ema: bool | None = None,
+        *,
+        initial_noise: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor]:
         pass
 
     @abstractmethod

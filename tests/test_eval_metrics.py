@@ -54,13 +54,14 @@ def _create_generated_outputs(output_dir: Path, *, image_channels: int = 3) -> N
         Image.fromarray(image).save(output_dir / f"sample_{index:04d}.png")
 
 
-def test_eval_metrics_run_on_example_outputs(tmp_path: Path) -> None:
+def test_eval_metrics_run_on_example_outputs(tmp_path: Path, monkeypatch) -> None:
     dataset_root = tmp_path / "dataset"
     infer_output_dir = tmp_path / "infer"
     eval_output_dir = tmp_path / "eval"
 
     _create_minimal_dataset(dataset_root)
     _create_generated_outputs(infer_output_dir)
+    monkeypatch.setattr(paired_metrics_module, "compute_lpips", lambda *args: 0.25)
 
     config = ExperimentConfig(
         experiment_name="test_eval_metrics",
@@ -103,13 +104,14 @@ def test_compute_fid_is_non_negative_for_small_image_shift() -> None:
     assert fid >= 0.0
 
 
-def test_eval_metrics_run_on_grayscale_outputs(tmp_path: Path) -> None:
+def test_eval_metrics_run_on_grayscale_outputs(tmp_path: Path, monkeypatch) -> None:
     dataset_root = tmp_path / "dataset_gray"
     infer_output_dir = tmp_path / "infer_gray"
     eval_output_dir = tmp_path / "eval_gray"
 
     _create_minimal_dataset(dataset_root, image_channels=1)
     _create_generated_outputs(infer_output_dir, image_channels=1)
+    monkeypatch.setattr(paired_metrics_module, "compute_lpips", lambda *args: 0.25)
 
     config = ExperimentConfig(
         experiment_name="test_eval_metrics_gray",

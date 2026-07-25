@@ -1,6 +1,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import torch
 import torch.nn.functional as F
 
@@ -111,3 +112,13 @@ def test_semflow_adapter_supports_grayscale_images(tmp_path: Path, monkeypatch) 
 
     assert "loss" in metrics
     assert outputs["generated_image"].shape == (1, 1, 64, 64)
+
+
+def test_semflow_adapter_rejects_initial_noise(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(semflow_adapter, "LatentAutoencoder", _DummyLatentAutoencoder)
+
+    adapter = build_method_adapter(_build_config(tmp_path))
+    batch = {"semantic_map": torch.zeros(1, 4, 64, 64)}
+
+    with pytest.raises(ValueError, match="マスク潜在表現を初期状態"):
+        adapter.infer(batch, initial_noise=torch.zeros(1, 4, 8, 8))
