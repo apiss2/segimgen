@@ -1,0 +1,68 @@
+experiment_name: celebamask_symmflow
+
+method:
+  name: symmflow
+  params:
+    vae_pretrained_model_name_or_path: stabilityai/sd-vae-ft-mse
+    freeze_vae: true
+    sigma_min: 1.0e-4
+    beta: 10.0
+    image_weight: 0.7
+    ema_enabled: true
+    ema_decay: 0.9
+    ema_use_for_infer: true
+
+data:
+  dataset: standard_pairs
+  root_dir: ./datasets/celebAmask
+  image_size: 512
+  num_classes: 16
+  ignore_index: 255
+  batch_size: 4
+  num_workers: 8
+  image_dirname: image
+  mask_dirname: mask-symm
+  augment_enabled: true
+  augment_hflip_prob: 0.5
+  augment_color_jitter: 0.0
+  augment_random_resized_crop: true
+  augment_crop_min_scale: 0.9
+  augment_crop_max_scale: 1.0
+
+train:
+  output_dir: outputs/celebamask/symmflow
+  resume_checkpoint_path: null
+  mixed_precision: bf16
+  max_steps: 1.2e6
+  log_every: 50
+  save_every: 1e5
+  learning_rate: 8e-5
+  train_split: train
+  gradient_accumulation_steps: 1
+  max_grad_norm: 1.0
+  lr_scheduler: "OneCycleLR"
+  lr_warmup_steps: 6e4
+  deterministic: false
+  validation_every: 10000
+  validation_split: val
+  validation_seed: 321
+  validation_batch_size: 4
+  validation_num_loss_batches: 8
+  validation_num_samples: 64
+  validation_metrics: [fid, clip_similarity]
+  validation_use_ema: true
+
+infer:
+  checkpoint_path: outputs/celebamask/symmflow/latest.pt
+  output_dir: outputs/celebamask/symmflow/infer
+  split: val
+  num_samples: 8
+  num_inference_steps: 10
+  sampler: ode_euler
+  batch_size: 8
+
+eval:
+  metrics: [fid, lpips, clip_similarity]
+  batch_size: 32
+  show_progress: true
+  output_dir: outputs/celebamask/symmflow/eval

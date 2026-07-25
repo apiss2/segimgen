@@ -1,0 +1,113 @@
+from pathlib import Path
+from types import SimpleNamespace
+
+import torch
+import torch.nn.functional as F
+
+from usimgen.config.schema import DataConfig, ExperimentConfig, MethodConfig, TrainConfig
+from usimgen.core.experiment import build_method_adapter
+from usimgen.methods.semflow import adapter as semflow_adapter
+
+
+class _DummyLatentAutoencoder(torch.nn.Module):
+    def __init__(
+        self,
+        pretrained_model_name_or_path: str,
+        subfolder: str | None = None,
+        freeze: bool = True,
+        image_channels: int = 3,
+    ) -> None:
+        super().__init__()
+        del pretrained_model_name_or_path, subfolder, freeze
+        self._latent_channels = 4
+        self.image_channels = image_channels
+        self.scale = torch.nn.Parameter(torch.tensor(1.0), requires_grad=False)
+        self.vae = SimpleNamespace(config=SimpleNamespace(latent_channels=4, scaling_factor=1.0))
+
+    def encode(self, image: torch.Tensor) -> torch.Tensor:
+        down = F.interpolate(image, size=(max(image.shape[2] // 8, 1), max(image.shape[3] // 8, 1)))
+        if down.shape[1] < self._latent_channels:
+            pad = torch.zeros(
+                (
+                    down.shape[0],
+                    self._latent_channels - down.shape[1],
+                    down.shape[2],
+                    down.shape[3],
+                ),
+                device=down.device,
+                dtype=down.dtype,
+            )
+            down = torch.cat([down, pad], dim=1)
+        return down[:, : self._latent_channels, :, :]
+
+    def decode(self, latent: torch.Tensor) -> torch.Tensor:
+        up = F.interpolate(latent[:, : self.image_channels, :, :], scale_factor=8, mode="nearest")
+        return up.clamp(-1.0, 1.0)
+
+    @property
+    def latent_channels(self) -> int:
+        return self._latent_channels
+
+
+def _build_config(tmp_path: Path, *, image_channels: int = 3) -> ExperimentConfig:
+    return ExperimentConfig(
+        experiment_name="test_semflow",
+        method=MethodConfig(
+            name="semflow",
+            params={"model_channels": 16},
+        ),
+        data=DataConfig(
+            dataset="standard_pairs",
+            root_dir=tmp_path,
+            image_size=64,
+            image_channels=image_channels,
+            num_classes=4,
+            batch_size=1,
+            num_workers=0,
+        ),
+        train=TrainConfig(max_steps=1, log_every=1, save_every=1, learning_rate=1e-4),
+    )
+
+
+def test_semflow_adapter_train_and_infer_contract(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(semflow_adapter, "LatentAutoencoder", _DummyLatentAutoencoder)
+
+    config = _build_config(tmp_path)
+    adapter = build_method_adapter(config)
+
+    batch = {
+        "image": torch.randn(1, 3, 64, 64),
+        "mask_index": torch.zeros(1, 64, 64, dtype=torch.int64),
+        "semantic_map": torch.zeros(1, 4, 64, 64),
+    }
+    batch["semantic_map"][:, 1, :, :] = 1.0
+
+    metrics = adapter.train_step(batch)
+    assert "loss" in metrics
+    assert isinstance(metrics["loss"], float)
+
+    outputs = adapter.infer(batch)
+    assert "generated_image" in outputs
+    generated = outputs["generated_image"]
+    assert generated.shape == (1, 3, 64, 64)
+    assert generated.dtype == torch.float32
+
+
+def test_semflow_adapter_supports_grayscale_images(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(semflow_adapter, "LatentAutoencoder", _DummyLatentAutoencoder)
+
+    config = _build_config(tmp_path, image_channels=1)
+    adapter = build_method_adapter(config)
+
+    batch = {
+        "image": torch.randn(1, 1, 64, 64),
+        "mask_index": torch.zeros(1, 64, 64, dtype=torch.int64),
+        "semantic_map": torch.zeros(1, 4, 64, 64),
+    }
+    batch["semantic_map"][:, 1, :, :] = 1.0
+
+    metrics = adapter.train_step(batch)
+    outputs = adapter.infer(batch)
+
+    assert "loss" in metrics
+    assert outputs["generated_image"].shape == (1, 1, 64, 64)

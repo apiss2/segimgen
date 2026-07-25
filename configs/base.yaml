@@ -1,0 +1,38 @@
+experiment_name: sdm_cityscapes_baseline
+
+method:
+  name: sdm
+  params: {}
+
+data:
+  dataset: cityscapes
+  root_dir: ./data/cityscapes
+  image_size: 256
+  num_classes: 19
+  ignore_index: 255
+  batch_size: 4
+  num_workers: 4
+  augment_enabled: false
+  augment_hflip_prob: 0.0
+  augment_color_jitter: 0.0
+  augment_random_resized_crop: false
+  augment_crop_min_scale: 0.8
+  augment_crop_max_scale: 1.0
+
+train:
+  output_dir: outputs/sdm
+  checkpoint_policy: all
+  best_checkpoint_metric: loss
+  best_checkpoint_mode: auto
+  mixed_precision: no
+  seed: 42
+  deterministic: false
+  max_steps: 2000
+  log_every: 20
+  save_every: 500
+  learning_rate: 0.0001
+  train_split: train
+
+eval:
+  metrics: [fid, lpips]
+  output_dir: outputs/eval

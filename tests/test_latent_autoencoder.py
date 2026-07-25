@@ -1,0 +1,126 @@
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+from usimgen.methods.common.latent_autoencoder import LatentAutoencoder
+
+
+class _DummyVAE:
+    def __init__(self, *, config: SimpleNamespace) -> None:
+        self.config = config
+        self.frozen = None
+
+    def requires_grad_(self, flag: bool):
+        self.frozen = flag
+        return self
+
+    def encode(self, image: torch.Tensor):
+        del image
+        raise NotImplementedError
+
+    def decode(self, latent: torch.Tensor):
+        del latent
+        raise NotImplementedError
+
+
+class _RoundTripDummyVAE(_DummyVAE):
+    def __init__(self) -> None:
+        super().__init__(config=SimpleNamespace(scaling_factor=1.0, latent_channels=4))
+        self.last_encoded_shape: tuple[int, ...] | None = None
+
+    def encode(self, image: torch.Tensor):
+        self.last_encoded_shape = tuple(image.shape)
+
+        class _Posterior:
+            def __init__(self, sample: torch.Tensor) -> None:
+                self.latent_dist = SimpleNamespace(sample=lambda: sample)
+
+        latent = torch.zeros(
+            (
+                image.shape[0],
+                4,
+                max(image.shape[2] // 8, 1),
+                max(image.shape[3] // 8, 1),
+            )
+        )
+        return _Posterior(latent)
+
+    def decode(self, latent: torch.Tensor):
+        sample = torch.stack(
+            [
+                torch.full_like(latent[:, :1, :, :], 0.2),
+                torch.full_like(latent[:, :1, :, :], 0.4),
+                torch.full_like(latent[:, :1, :, :], 0.6),
+            ],
+            dim=1,
+        ).squeeze(2)
+        return SimpleNamespace(sample=sample)
+
+
+def test_latent_autoencoder_reads_required_config_fields(monkeypatch) -> None:
+    def _from_pretrained(*args, **kwargs):
+        del args, kwargs
+        return _DummyVAE(config=SimpleNamespace(scaling_factor=0.5, latent_channels=8))
+
+    monkeypatch.setattr(
+        "usimgen.methods.common.latent_autoencoder.AutoencoderKL.from_pretrained",
+        _from_pretrained,
+    )
+
+    module = LatentAutoencoder(pretrained_model_name_or_path="dummy", freeze=True)
+    assert module.scaling_factor == 0.5
+    assert module.latent_channels == 8
+
+
+def test_latent_autoencoder_raises_when_scaling_factor_missing(monkeypatch) -> None:
+    def _from_pretrained(*args, **kwargs):
+        del args, kwargs
+        return _DummyVAE(config=SimpleNamespace(latent_channels=4))
+
+    monkeypatch.setattr(
+        "usimgen.methods.common.latent_autoencoder.AutoencoderKL.from_pretrained",
+        _from_pretrained,
+    )
+
+    with pytest.raises(ValueError, match="scaling_factor"):
+        LatentAutoencoder(pretrained_model_name_or_path="dummy", freeze=False)
+
+
+def test_latent_autoencoder_raises_when_latent_channels_missing(monkeypatch) -> None:
+    def _from_pretrained(*args, **kwargs):
+        del args, kwargs
+        return _DummyVAE(config=SimpleNamespace(scaling_factor=0.5))
+
+    monkeypatch.setattr(
+        "usimgen.methods.common.latent_autoencoder.AutoencoderKL.from_pretrained",
+        _from_pretrained,
+    )
+
+    with pytest.raises(ValueError, match="latent_channels"):
+        LatentAutoencoder(pretrained_model_name_or_path="dummy", freeze=False)
+
+
+def test_latent_autoencoder_converts_grayscale_to_and_from_rgb(monkeypatch) -> None:
+    dummy_vae = _RoundTripDummyVAE()
+
+    def _from_pretrained(*args, **kwargs):
+        del args, kwargs
+        return dummy_vae
+
+    monkeypatch.setattr(
+        "usimgen.methods.common.latent_autoencoder.AutoencoderKL.from_pretrained",
+        _from_pretrained,
+    )
+
+    module = LatentAutoencoder(
+        pretrained_model_name_or_path="dummy",
+        freeze=True,
+        image_channels=1,
+    )
+
+    latent = module.encode(torch.zeros((2, 1, 16, 16), dtype=torch.float32))
+    decoded = module.decode(latent)
+
+    assert dummy_vae.last_encoded_shape == (2, 3, 16, 16)
+    assert decoded.shape == (2, 1, 2, 2)

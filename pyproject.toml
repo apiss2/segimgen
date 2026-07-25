@@ -1,0 +1,76 @@
+[project]
+name = "usimgen"
+version = "0.1.0"
+description = "セグメンテーションマスク条件付き画像生成の実験基盤"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "accelerate>=1.10.1",
+  "diffusers>=0.35.1",
+  "numpy>=2.3.2",
+  "omegaconf>=2.3.0",
+  "pillow>=11.3.0",
+  "pydantic>=2.11.7",
+  "open-clip-torch>=2.31.0",
+  "pytorch-fid>=0.3.0",
+  "tensorboard>=2.20.0",
+  "torch>=2.5.1",
+  "torchvision>=0.20.1",
+  "tqdm>=4.67.1",
+]
+
+[tool.uv.sources]
+torch = [
+  { index = "pytorch-cu121"},
+]
+torchvision = [
+  { index = "pytorch-cu121"},
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu121"
+url = "https://download.pytorch.org/whl/cu121"
+explicit = true
+
+[dependency-groups]
+dev = [
+  "ipykernel>=7.2.0",
+  "matplotlib>=3.10.8",
+  "pytest>=9.0.2",
+  "ruff>=0.12.11",
+  "setuptools<82",
+  "torch-tb-profiler>=0.4.3",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+usimgen = [
+  "assets/**/*.json",
+  "assets/**/*.npy",
+  "assets/**/*.pt",
+]
+
+[project.scripts]
+usimgen-train = "usimgen.runners.train:main"
+usimgen-infer = "usimgen.runners.infer:main"
+usimgen-eval = "usimgen.runners.eval:main"
+usimgen-benchmark = "usimgen.runners.benchmark:main"

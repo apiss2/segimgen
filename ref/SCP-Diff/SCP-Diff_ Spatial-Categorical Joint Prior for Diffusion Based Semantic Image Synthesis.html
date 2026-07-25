@@ -1,0 +1,811 @@
+<h1 class="ltx_title ltx_title_document">SCP-Diff: <span class="ltx_text ltx_framed ltx_framed_underline">S</span>patial-<span class="ltx_text ltx_framed ltx_framed_underline">C</span>ategorical Joint <span class="ltx_text ltx_framed ltx_framed_underline">P</span>rior for <span class="ltx_text ltx_framed ltx_framed_underline">Diff</span>usion Based Semantic Image Synthesis</h1><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+
+<h6 class="ltx_title ltx_title_abstract">Abstract</h6><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<p class="ltx_p">Semantic image synthesis (SIS) shows good promises for sensor simulation.
+However, current best practices in this field, based on GANs, have not yet reached the desired level of quality.
+As latent diffusion models make significant strides in image generation, we are prompted to evaluate ControlNet, a notable method for its dense control capabilities.
+Our investigation uncovered two primary issues with its results: the presence of weird sub-structures within large semantic areas and the misalignment of content with the semantic mask.
+Through empirical study, we pinpointed the cause of these problems as a mismatch between the noised training data distribution and the standard normal prior applied at the inference stage.
+To address this challenge, we developed specific noise priors for SIS, encompassing spatial, categorical, and an innovative <span class="ltx_text ltx_font_bold ltx_framed ltx_framed_underline">s</span>patial-<span class="ltx_text ltx_font_bold ltx_framed ltx_framed_underline">c</span>ategorical joint <span class="ltx_text ltx_font_bold ltx_framed ltx_framed_underline">p</span>rior for inference.
+This approach, which we have named <span class="ltx_text ltx_font_bold">SCP</span>-Diff, has set new state-of-the-art results in SIS on Cityscapes, ADE20K and COCO-Stuff, yielding a FID as low as 10.53 on Cityscapes.
+The code and models can be accessed via the project page.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<div class="ltx_keywords">
+<h6 class="ltx_title ltx_title_keywords">Keywords: </h6><button class="sr-only button" style="display: none;">Report issue for preceding element</button>Semantic Image Synthesis Diffusion Models Noise Priors
+</div>
+<span class="ltx_note ltx_role_footnotetext" id="footnotex1"><sup class="ltx_note_mark">1</sup><span class="ltx_note_outer"><span class="ltx_note_content"><sup class="ltx_note_mark">1</sup><span class="ltx_note_type">footnotetext: </span><sup class="ltx_sup">*</sup> Indicates Equal Contribution. <sup class="ltx_sup">†</sup> Indicates Corresponding Author.</span></span></span><span class="ltx_note ltx_role_footnotetext" id="footnotex2"><sup class="ltx_note_mark">2</sup><span class="ltx_note_outer"><span class="ltx_note_content"><sup class="ltx_note_mark">2</sup><span class="ltx_note_type">footnotetext: </span>Project Page: <a class="ltx_ref ltx_url ltx_font_typewriter" href="https://air-discover.github.io/SCP-Diff/" title="">https://air-discover.github.io/SCP-Diff/</a></span></span></span>
+<figure class="ltx_figure" id="S0.F1"><img alt="Refer to caption" class="ltx_graphics ltx_centering ltx_img_landscape" height="446" id="S0.F1.g1" src="./SCP-Diff_ Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis_files/x1.png" width="622">
+<figcaption class="ltx_caption ltx_centering"><span class="ltx_tag ltx_tag_figure"><span class="ltx_text" style="font-size:90%;">Figure 1</span>: </span><span class="ltx_text ltx_font_bold" style="font-size:90%;">For single-domain Cityscapes <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib7" title="">7</a>]</cite>, our method can generate photo-realistic images from semantic masks (a). In (b), we shuffle ground truth real images and SCP-Diff results and the right answer is in the footnote of the conclusion. While the state-of-the-art method ECGAN <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib44" title="">44</a>]</cite> achieves 44.5 FID on Cityscapes, our method achieves 10.5 FID. The quality is credited to the strong spatial and categorical prior of Cityscapes.</span></figcaption>
+</figure><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<section class="ltx_section" id="S1">
+<h2 class="ltx_title ltx_title_section">
+<span class="ltx_tag ltx_tag_section">1 </span>Introduction</h2><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<figure class="ltx_figure" id="S1.F2"><img alt="Refer to caption" class="ltx_graphics ltx_centering ltx_img_landscape" height="219" id="S1.F2.g1" src="./SCP-Diff_ Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis_files/x2.png" width="622">
+<figcaption class="ltx_caption ltx_centering"><span class="ltx_tag ltx_tag_figure"><span class="ltx_text" style="font-size:90%;">Figure 2</span>: </span><span class="ltx_text" style="font-size:90%;">
+<span class="ltx_text ltx_font_bold">We explain the underlying mechanisms of our proposed noise priors using ADE20K</span> <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib62" title="">62</a>]</cite><span class="ltx_text ltx_font_bold">.</span>
+(a) Introducing the spatial prior aligns the image style with the dataset’s aesthetic while removing odd substructures in large semantic areas. (b) Incorporating the class prior can enhance alignment with the provided semantic masks. (c) By jointing spatial and class priors, their beneficial features are combined, allowing our joint prior (SCP-Diff) to achieve state-of-the-art results on ADE20K.
+</span></figcaption>
+</figure><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<div class="ltx_para" id="S1.p1">
+<p class="ltx_p">Semantic image synthesis is dedicated to generating high-quality images aligned with semantic maps, offering users the ability to accurately control the spatial layout of the generated images.
+The potential of this technology is particularly notable in fields like autonomous driving and robotics, because it enables the creation of highly realistic and diverse virtual environments with semantic layout control, reducing the dependency on extensive real-world data collection <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib24" title="">24</a>, <a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib25" title="">25</a>, <a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib29" title="">29</a>, <a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib57" title="">57</a>, <a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib61" title="">61</a>]</cite> and boosting the performance for perception modules <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib12" title="">12</a>, <a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib13" title="">13</a>, <a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib48" title="">48</a>, <a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib19" title="">19</a>]</cite>.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<div class="ltx_para" id="S1.p2">
+<p class="ltx_p">However, current leading techniques <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib37" title="">37</a>, <a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib44" title="">44</a>]</cite> in this area, which rely on Generative Adversarial Networks (GANs), have not reached the anticipated quality levels necessary for the practical application of sensor simulation.
+As latent diffusion models <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib34" title="">34</a>, <a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib5" title="">5</a>, <a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib20" title="">20</a>]</cite> achieve remarkable success in image creation, we are motivated to evaluate ControlNet <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib59" title="">59</a>]</cite>, a method that enables dense control over Stable Diffusion <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib34" title="">34</a>]</cite>.
+We finetuned ControlNet with semantic label masks as conditions, but identified two significant issues in the generated results: (i) the emergence of weird sub-structures in large semantic regions (Fig.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S1.F2" title="Figure 2 ‣ 1 Introduction ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">2</span></a>(a), the bathtub is divided into two parts) and (ii) the misalignment of content placement with the provided semantic masks (Fig.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S1.F2" title="Figure 2 ‣ 1 Introduction ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">2</span></a>(b), buildings appear in the sky region).</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<div class="ltx_para" id="S1.p3">
+<p class="ltx_p">Why do large-scale pretrained latent diffusion models struggle to complete this semantic image synthesis task after finetuning? Our empirical analysis (see Fig.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S3.F3.fig1" title="Figure 3 ‣ 3.2 Denoising from 𝒩_&quot;normal&quot;? An Unreliable Inference Assumption ‣ 3 Preliminaries and Observations ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">3</span></a>) reveals that the primary source of discrepancy in quality between the generated outcomes and the actual images is not from the score matching learning (<em class="ltx_emph ltx_font_italic">i.e</em>., finetuning) process. Instead, it originates from a mismatch <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib21" title="">21</a>]</cite> between the distribution of noised data used during training and the standard normal distribution typically employed during the inference process.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<div class="ltx_para" id="S1.p4">
+<p class="ltx_p"><span class="ltx_text ltx_font_bold">Devise noise priors for inference.</span>
+To address the mismatch in the distributions between training and inference, we implemented inference-time noise priors tailored for SIS, which can be seamlessly integrated into the finetuned ControlNet without further training.
+Initially, we introduced a spatial prior by estimating the distribution of real latents through a Gaussian model and averaging the outcomes across batches, similar to <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib11" title="">11</a>]</cite>. This approach notably improved the organization of scene layouts (for instance, the bathtub is now recognized as a single entity rather than fragmented parts in Fig.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S1.F2" title="Figure 2 ‣ 1 Introduction ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">2</span></a>(a)) and enriched the diversity of colors observed in the images.
+This prior is closer to the training trajectory; however, discrepancies with the provided label masks remained evident (such as an unintended lamp appearing on the wall in Fig.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S1.F2" title="Figure 2 ‣ 1 Introduction ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">2</span></a>(a)).
+We argue that this issue arises because the spatial noise prior unfits the control branch of ControlNet, where the former contains a mixture of modes (corresponding to different categories) during reduction, which may hinder the latter to generate meaningful residuals (added back to the SD branch) for <span class="ltx_text ltx_font_italic">on-trajectory</span> denoising.
+To further refine our approach, we explored a categorical prior by aggregating real-image latents by class and started denoising from the aggregated statistics. This strategy helped reduce label alignment issues, though it resulted in the outputs reverting to a monotonous color scheme, as shown in Fig.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S1.F2" title="Figure 2 ‣ 1 Introduction ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">2</span></a>(b).</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<div class="ltx_para" id="S1.p5">
+<p class="ltx_p">To combine the best of both worlds, we introduced the <span class="ltx_text ltx_font_bold ltx_framed ltx_framed_underline">S</span>patial-<span class="ltx_text ltx_font_bold ltx_framed ltx_framed_underline">C</span>ategorical Joint <span class="ltx_text ltx_font_bold ltx_framed ltx_framed_underline">P</span>rior and coined this <span class="ltx_text ltx_font_bold ltx_framed ltx_framed_underline">diff</span>usion-based synthesis technique <span class="ltx_text ltx_font_bold">SCP-Diff</span>.
+Our thorough experiments have confirmed the efficacy of SCP-Diff. Remarkably, despite its simplicity and the fact that it is training-free, SCP-Diff sets state-of-the-art on single-domain Cityscapes and multi-domain ADE20K simultanously when applied to ControlNet, synthesizes photo-realistic scenes that are difficult to distinguish from real ones (see Fig.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S0.F1" title="Figure 1 ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">1</span></a>, <a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S1.F2" title="Figure 2 ‣ 1 Introduction ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">2</span></a>(c)).
+It also sets state-of-the-art synthesis result on COCO-Stuff when applied to FreestyleNet <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib56" title="">56</a>]</cite>, previous state-of-the-art diffusion-based SIS approach on COCO-Stuff.
+Aside from quality, we also quantitatively demonstrate that incorporating the prior does not negatively impact the diversity of diffusion-based generative modeling.
+User studies are also supportive for the quality and fidelity of the generated images to the provided label masks.
+The contributions of this work can be summarized as follows:</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<ul class="ltx_itemize" id="S1.I1">
+<li class="ltx_item" id="S1.I1.i1" style="list-style-type:none;">
+<span class="ltx_tag ltx_tag_item">•</span>
+<div class="ltx_para" id="S1.I1.i1.p1">
+<p class="ltx_p">We pinpoint the challenge posed by the discrepancy in inference distribution in finetuned ControlNets for Semantic Image Synthesis (SIS) and introduce a solution that utilizes inference noise priors to bridge this gap, notably without the need for retraining.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+</li>
+<li class="ltx_item" id="S1.I1.i2" style="list-style-type:none;">
+<span class="ltx_tag ltx_tag_item">•</span>
+<div class="ltx_para" id="S1.I1.i2.p1">
+<p class="ltx_p">We elucidate the design philosophy behind the creation of inference noise priors tailored for the SIS task, unpacking the mechanics of spatial and categorical priors within SIS, and finally integrate them into a joint one.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+</li>
+<li class="ltx_item" id="S1.I1.i3" style="list-style-type:none;">
+<span class="ltx_tag ltx_tag_item">•</span>
+<div class="ltx_para" id="S1.I1.i3.p1">
+<p class="ltx_p">Demonstrating superior capabilities, our integrated joint prior (SCP-Diff) achieves state-of-the-art performance on three well-established SIS benchmarks, Cityscapes, ADE20K and COCO-Stuff, delivering high-quality outputs that are hard to distinguish from the real-world images.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+</li>
+</ul>
+</div>
+</section>
+<section class="ltx_section" id="S2">
+<h2 class="ltx_title ltx_title_section">
+<span class="ltx_tag ltx_tag_section">2 </span>Related Work</h2><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<section class="ltx_subsection" id="S2.SS1">
+<h3 class="ltx_title ltx_title_subsection">
+<span class="ltx_tag ltx_tag_subsection">2.1 </span>Semantic Image Synthesis</h3><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<div class="ltx_para" id="S2.SS1.p1">
+<p class="ltx_p">Semantic image synthesis (SIS) <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib23" title="">23</a>, <a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib30" title="">30</a>, <a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib51" title="">51</a>, <a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib46" title="">46</a>, <a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib47" title="">47</a>, <a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib27" title="">27</a>]</cite> aims to create photo-realistic images from semantic label maps.
+Previous works in this field are mostly based on Generative Adversarial Networks (GANs), which are trained using both adversarial loss <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib15" title="">15</a>]</cite> and reconstruction loss.
+A key advancement in network design was introduced with AdaIN <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib18" title="">18</a>]</cite>, which aligns the mean and variance of content features with those of the style features.
+Building on this modulation concept, SPADE <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib30" title="">30</a>]</cite> proposes spatially adaptive normalization to better embed semantic layouts into the generator.
+CLADE <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib39" title="">39</a>]</cite> further optimized SPADE’s approach by introducing a more efficient normalization layer that adapts to different semantic classes.
+The state-of-the-art GAN-based approach, ECGAN <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib44" title="">44</a>]</cite>, proposes to use the edge as an intermediate representation to help modulate the image generation process and employs contrastive learning to derive embeddings rich in semantic information.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<div class="ltx_para" id="S2.SS1.p2">
+<p class="ltx_p">The advent of conditional denoising diffusion probabilistic models <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib17" title="">17</a>, <a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib36" title="">36</a>, <a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib9" title="">9</a>]</cite> has spurred innovations in SIS.
+FreestyleNet <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib56" title="">56</a>]</cite> innovates within this space by adjusting the cross-attention maps, ensuring that each text token influences only the pixel regions delineated by the semantic mask.
+Following the modulation concept, SDM <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib52" title="">52</a>]</cite> designs a novel denoiser architecture with modulation layers.
+However, these methods directly operate in pixel space and, consequently, produce outcomes that are not as high-resolution as those generated by GAN-based techniques due to VRAM constraints.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+</section>
+<section class="ltx_subsection" id="S2.SS2">
+<h3 class="ltx_title ltx_title_subsection">
+<span class="ltx_tag ltx_tag_subsection">2.2 </span>Latent Diffusion-based Controllable Generation</h3><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<div class="ltx_para" id="S2.SS2.p1">
+<p class="ltx_p">Addressing the challenges of slow inference speeds and exceedingly high training expenses in pixel space, Stable Diffusion <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib34" title="">34</a>]</cite> introduced a two-stage image synthesis strategy. Initially, it employs VQGANs <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib10" title="">10</a>]</cite> to compress the image into a discretized latent code. Subsequently, it utilizes powerful diffusion-based generative modeling to process these latent representations, employing a UNet denoiser to exploit the inductive biases in images, which supports the text condition via cross attention.
+Building upon Stable Diffusion <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib34" title="">34</a>]</cite>, numerous efforts aim to broaden control to additional modalities, such as incorporating CLIP features <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib33" title="">33</a>]</cite>, or modifying specific regions through the inpainting formulation <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib1" title="">1</a>, <a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib8" title="">8</a>]</cite>.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<div class="ltx_para" id="S2.SS2.p2">
+<p class="ltx_p">ControlNet <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib59" title="">59</a>]</cite> offers task-specific control by using a control branch to encode conditions.
+Within SIS, these conditions can be specified by color-coded semantic masks, and we report that such formulation can achieve state-of-the-art performance over previous SIS methods.
+Nevertheless, a more thorough examination uncovers issues such as the generation of unrealistic sub-structure and misalignment between the generated images and the corresponding semantic masks.
+This paper posits that the root cause of these issues lies in the initial noise setup and suggests the integration of the pre-computed noise priors.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+</section>
+<section class="ltx_subsection" id="S2.SS3">
+<h3 class="ltx_title ltx_title_subsection">
+<span class="ltx_tag ltx_tag_subsection">2.3 </span>Playing Noise Tricks in Diffusion Models</h3><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<div class="ltx_para" id="S2.SS3.p1">
+<p class="ltx_p"><span class="ltx_text ltx_font_bold">Sampling Inversion.</span> As DDIM sampling <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib36" title="">36</a>]</cite> operates deterministically, Null-text Inversion <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib28" title="">28</a>]</cite> learns to inverse this sampling process to extract noise from earlier timesteps, which is ideal for editing the signal image but not for generating new ones with label masks.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<div class="ltx_para" id="S2.SS3.p2">
+<p class="ltx_p"><span class="ltx_text ltx_font_bold">Signal Leakage in the Noised Latents.</span>
+In video diffusion models, PYoCo <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib14" title="">14</a>]</cite> observed that the noise maps corresponding to frames from the same video tend to group together.
+FreeNoise <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib32" title="">32</a>]</cite> shows that rescheduling a sequence of noises enables long-range correlation modeling for longer video generation.
+These findings point to the assumption that common diffusion noise schedules inadequately corrupt signals in images, as discussed in <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib11" title="">11</a>]</cite>.
+To address this, FreeInit <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib55" title="">55</a>]</cite> refines the low-frequency components of the inference initial noise in an iterative manner in video diffusion models at the cost of inference time. <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib21" title="">21</a>]</cite> recommends retraining with a different noise schedule, which is computationally intensive.
+Note that none of these works specifically addresses SIS, where the key challenge is maintaining alignment with labels for controlled generation.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+</section>
+</section>
+<section class="ltx_section" id="S3">
+<h2 class="ltx_title ltx_title_section">
+<span class="ltx_tag ltx_tag_section">3 </span>Preliminaries and Observations</h2><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<section class="ltx_subsection" id="S3.SS1">
+<h3 class="ltx_title ltx_title_subsection">
+<span class="ltx_tag ltx_tag_subsection">3.1 </span>Preliminaries</h3><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<div class="ltx_para" id="S3.SS1.p1">
+<p class="ltx_p">Given a semantic segmentation mask <math alttext="M\in\mathbb{N}^{H\times W}" class="ltx_Math" display="inline" id="S3.SS1.p1.m1"><semantics><mrow><mi>M</mi><mo>∈</mo><msup><mi>ℕ</mi><mrow><mi>H</mi><mo lspace="0.222em" rspace="0.222em">×</mo><mi>W</mi></mrow></msup></mrow><annotation encoding="application/x-tex">M\in\mathbb{N}^{H\times W}</annotation></semantics></math>, where <math alttext="H" class="ltx_Math" display="inline" id="S3.SS1.p1.m2"><semantics><mi>H</mi><annotation encoding="application/x-tex">H</annotation></semantics></math> and <math alttext="W" class="ltx_Math" display="inline" id="S3.SS1.p1.m3"><semantics><mi>W</mi><annotation encoding="application/x-tex">W</annotation></semantics></math> represent height and width, and each element within <math alttext="M" class="ltx_Math" display="inline" id="S3.SS1.p1.m4"><semantics><mi>M</mi><annotation encoding="application/x-tex">M</annotation></semantics></math> corresponds to a semantic label assigned to a specific pixel, the objective of semantic image synthesis (SIS) is to devise a function that transforms <math alttext="M" class="ltx_Math" display="inline" id="S3.SS1.p1.m5"><semantics><mi>M</mi><annotation encoding="application/x-tex">M</annotation></semantics></math> into a photorealistic image <math alttext="I\in\mathbb{R}^{H\times W\times 3}" class="ltx_Math" display="inline" id="S3.SS1.p1.m6"><semantics><mrow><mi>I</mi><mo>∈</mo><msup><mi>ℝ</mi><mrow><mi>H</mi><mo lspace="0.222em" rspace="0.222em">×</mo><mi>W</mi><mo lspace="0.222em" rspace="0.222em">×</mo><mn>3</mn></mrow></msup></mrow><annotation encoding="application/x-tex">I\in\mathbb{R}^{H\times W\times 3}</annotation></semantics></math>.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<div class="ltx_para" id="S3.SS1.p2">
+<p class="ltx_p">The state-of-the-art method for SIS, ControlNet <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib59" title="">59</a>]</cite>, is trained to reconstruct an initial image <math alttext="x_{0}" class="ltx_Math" display="inline" id="S3.SS1.p2.m1"><semantics><msub><mi>x</mi><mn>0</mn></msub><annotation encoding="application/x-tex">x_{0}</annotation></semantics></math> by removing noise from a distorted image <math alttext="x_{t}" class="ltx_Math" display="inline" id="S3.SS1.p2.m2"><semantics><msub><mi>x</mi><mi>t</mi></msub><annotation encoding="application/x-tex">x_{t}</annotation></semantics></math> in a given timestep <math alttext="t\in[0,T]" class="ltx_Math" display="inline" id="S3.SS1.p2.m3"><semantics><mrow><mi>t</mi><mo>∈</mo><mrow><mo stretchy="false">[</mo><mn>0</mn><mo>,</mo><mi>T</mi><mo stretchy="false">]</mo></mrow></mrow><annotation encoding="application/x-tex">t\in[0,T]</annotation></semantics></math>.
+At each timestep <math alttext="t" class="ltx_Math" display="inline" id="S3.SS1.p2.m4"><semantics><mi>t</mi><annotation encoding="application/x-tex">t</annotation></semantics></math>, the denoising model <math alttext="\boldsymbol{\varepsilon}_{\theta}" class="ltx_Math" display="inline" id="S3.SS1.p2.m5"><semantics><msub><mi>𝜺</mi><mi>θ</mi></msub><annotation encoding="application/x-tex">\boldsymbol{\varepsilon}_{\theta}</annotation></semantics></math> is presented with,</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<table class="ltx_equation ltx_eqn_table" id="S3.E1">
+<tbody><tr class="ltx_equation ltx_eqn_row ltx_align_baseline">
+<td class="ltx_eqn_cell ltx_eqn_center_padleft"></td>
+<td class="ltx_eqn_cell ltx_align_center"><math alttext="x_{t}=\sqrt{\alpha_{t}}x_{0}+\sqrt{(1-\alpha_{t})}\varepsilon_{t}," class="ltx_Math" display="block" id="S3.E1.m1"><semantics><mrow><mrow><msub><mi>x</mi><mi>t</mi></msub><mo>=</mo><mrow><mrow><msqrt><msub><mi>α</mi><mi>t</mi></msub></msqrt><mo lspace="0em" rspace="0em">​</mo><msub><mi>x</mi><mn>0</mn></msub></mrow><mo>+</mo><mrow><msqrt><mrow><mo stretchy="false">(</mo><mrow><mn>1</mn><mo>−</mo><msub><mi>α</mi><mi>t</mi></msub></mrow><mo stretchy="false">)</mo></mrow></msqrt><mo lspace="0em" rspace="0em">​</mo><msub><mi>ε</mi><mi>t</mi></msub></mrow></mrow></mrow><mo>,</mo></mrow><annotation encoding="application/x-tex">x_{t}=\sqrt{\alpha_{t}}x_{0}+\sqrt{(1-\alpha_{t})}\varepsilon_{t},</annotation></semantics></math></td>
+<td class="ltx_eqn_cell ltx_eqn_center_padright"></td>
+<td class="ltx_eqn_cell ltx_eqn_eqno ltx_align_middle ltx_align_right" rowspan="1"><span class="ltx_tag ltx_tag_equation ltx_align_right">(1)</span></td>
+</tr></tbody>
+</table>
+<p class="ltx_p">where <math alttext="x_{0}" class="ltx_Math" display="inline" id="S3.SS1.p2.m6"><semantics><msub><mi>x</mi><mn>0</mn></msub><annotation encoding="application/x-tex">x_{0}</annotation></semantics></math> is the image encoded by VQGAN <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib10" title="">10</a>]</cite> encoder, <math alttext="\varepsilon_{t}\sim\mathcal{N}(0,I)" class="ltx_Math" display="inline" id="S3.SS1.p2.m7"><semantics><mrow><msub><mi>ε</mi><mi>t</mi></msub><mo>∼</mo><mrow><mi class="ltx_font_mathcaligraphic">𝒩</mi><mo lspace="0em" rspace="0em">​</mo><mrow><mo stretchy="false">(</mo><mn>0</mn><mo>,</mo><mi>I</mi><mo stretchy="false">)</mo></mrow></mrow></mrow><annotation encoding="application/x-tex">\varepsilon_{t}\sim\mathcal{N}(0,I)</annotation></semantics></math> and <math alttext="\alpha_{t}" class="ltx_Math" display="inline" id="S3.SS1.p2.m8"><semantics><msub><mi>α</mi><mi>t</mi></msub><annotation encoding="application/x-tex">\alpha_{t}</annotation></semantics></math> is the cumulative product of scaling at each timestep <math alttext="t" class="ltx_Math" display="inline" id="S3.SS1.p2.m9"><semantics><mi>t</mi><annotation encoding="application/x-tex">t</annotation></semantics></math>.
+Taking <math alttext="x_{t}" class="ltx_Math" display="inline" id="S3.SS1.p2.m10"><semantics><msub><mi>x</mi><mi>t</mi></msub><annotation encoding="application/x-tex">x_{t}</annotation></semantics></math> as input, the denoising model predicts the added noise <math alttext="\hat{\varepsilon}_{t}=\boldsymbol{\varepsilon}_{\theta}(x_{t},t,T,M)" class="ltx_Math" display="inline" id="S3.SS1.p2.m11"><semantics><mrow><msub><mover accent="true"><mi>ε</mi><mo>^</mo></mover><mi>t</mi></msub><mo>=</mo><mrow><msub><mi>𝜺</mi><mi>θ</mi></msub><mo lspace="0em" rspace="0em">​</mo><mrow><mo stretchy="false">(</mo><msub><mi>x</mi><mi>t</mi></msub><mo>,</mo><mi>t</mi><mo>,</mo><mi>T</mi><mo>,</mo><mi>M</mi><mo stretchy="false">)</mo></mrow></mrow></mrow><annotation encoding="application/x-tex">\hat{\varepsilon}_{t}=\boldsymbol{\varepsilon}_{\theta}(x_{t},t,T,M)</annotation></semantics></math>, where <math alttext="T" class="ltx_Math" display="inline" id="S3.SS1.p2.m12"><semantics><mi>T</mi><annotation encoding="application/x-tex">T</annotation></semantics></math> is the encoding of the text condition and <math alttext="M" class="ltx_Math" display="inline" id="S3.SS1.p2.m13"><semantics><mi>M</mi><annotation encoding="application/x-tex">M</annotation></semantics></math> is the label mask.
+Within the model, a non-trainable branch retains its configuration from the pretrained weights of Stable Diffusion <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib34" title="">34</a>]</cite> and is tasked with processing <math alttext="x_{t},t," class="ltx_Math" display="inline" id="S3.SS1.p2.m14"><semantics><mrow><mrow><msub><mi>x</mi><mi>t</mi></msub><mo>,</mo><mi>t</mi></mrow><mo>,</mo></mrow><annotation encoding="application/x-tex">x_{t},t,</annotation></semantics></math> and <math alttext="T" class="ltx_Math" display="inline" id="S3.SS1.p2.m15"><semantics><mi>T</mi><annotation encoding="application/x-tex">T</annotation></semantics></math>. Simultaneously, the model duplicates its encoder to a separate, trainable branch to process <math alttext="M" class="ltx_Math" display="inline" id="S3.SS1.p2.m16"><semantics><mi>M</mi><annotation encoding="application/x-tex">M</annotation></semantics></math>, which is subsequently linked to the non-trainable one using layers of zero convolution.
+The loss function used to train the denoiser is defined as,</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<table class="ltx_equation ltx_eqn_table" id="S3.E2">
+<tbody><tr class="ltx_equation ltx_eqn_row ltx_align_baseline">
+<td class="ltx_eqn_cell ltx_eqn_center_padleft"></td>
+<td class="ltx_eqn_cell ltx_align_center"><math alttext="\mathcal{L}=\mathbb{E}_{x_{0},t,T,M,\varepsilon_{t}}[\|\varepsilon_{t}-\hat{\varepsilon}_{t}\|^{2}]." class="ltx_Math" display="block" id="S3.E2.m1"><semantics><mrow><mrow><mi class="ltx_font_mathcaligraphic">ℒ</mi><mo>=</mo><mrow><msub><mi>𝔼</mi><mrow><msub><mi>x</mi><mn>0</mn></msub><mo>,</mo><mi>t</mi><mo>,</mo><mi>T</mi><mo>,</mo><mi>M</mi><mo>,</mo><msub><mi>ε</mi><mi>t</mi></msub></mrow></msub><mo lspace="0em" rspace="0em">​</mo><mrow><mo stretchy="false">[</mo><msup><mrow><mo stretchy="false">‖</mo><mrow><msub><mi>ε</mi><mi>t</mi></msub><mo>−</mo><msub><mover accent="true"><mi>ε</mi><mo>^</mo></mover><mi>t</mi></msub></mrow><mo stretchy="false">‖</mo></mrow><mn>2</mn></msup><mo stretchy="false">]</mo></mrow></mrow></mrow><mo lspace="0em">.</mo></mrow><annotation encoding="application/x-tex">\mathcal{L}=\mathbb{E}_{x_{0},t,T,M,\varepsilon_{t}}[\|\varepsilon_{t}-\hat{\varepsilon}_{t}\|^{2}].</annotation></semantics></math></td>
+<td class="ltx_eqn_cell ltx_eqn_center_padright"></td>
+<td class="ltx_eqn_cell ltx_eqn_eqno ltx_align_middle ltx_align_right" rowspan="1"><span class="ltx_tag ltx_tag_equation ltx_align_right">(2)</span></td>
+</tr></tbody>
+</table>
+</div>
+<div class="ltx_para" id="S3.SS1.p3">
+<p class="ltx_p">At inference time, we sample <math alttext="x_{T}\sim\mathcal{N}_{\text{normal}}" class="ltx_Math" display="inline" id="S3.SS1.p3.m1"><semantics><mrow><msub><mi>x</mi><mi>T</mi></msub><mo>∼</mo><msub><mi class="ltx_font_mathcaligraphic">𝒩</mi><mtext>normal</mtext></msub></mrow><annotation encoding="application/x-tex">x_{T}\sim\mathcal{N}_{\text{normal}}</annotation></semantics></math>, <em class="ltx_emph ltx_font_italic">i.e</em>., <math alttext="\mathcal{N}(0,I)" class="ltx_Math" display="inline" id="S3.SS1.p3.m2"><semantics><mrow><mi class="ltx_font_mathcaligraphic">𝒩</mi><mo lspace="0em" rspace="0em">​</mo><mrow><mo stretchy="false">(</mo><mn>0</mn><mo>,</mo><mi>I</mi><mo stretchy="false">)</mo></mrow></mrow><annotation encoding="application/x-tex">\mathcal{N}(0,I)</annotation></semantics></math> and conduct the reverse denosing process iteratively from <math alttext="t=T" class="ltx_Math" display="inline" id="S3.SS1.p3.m3"><semantics><mrow><mi>t</mi><mo>=</mo><mi>T</mi></mrow><annotation encoding="application/x-tex">t=T</annotation></semantics></math> until <math alttext="t=1" class="ltx_Math" display="inline" id="S3.SS1.p3.m4"><semantics><mrow><mi>t</mi><mo>=</mo><mn>1</mn></mrow><annotation encoding="application/x-tex">t=1</annotation></semantics></math>,</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<table class="ltx_equation ltx_eqn_table" id="S3.E3">
+<tbody><tr class="ltx_equation ltx_eqn_row ltx_align_baseline">
+<td class="ltx_eqn_cell ltx_eqn_center_padleft"></td>
+<td class="ltx_eqn_cell ltx_align_center"><math alttext="x_{t-1}=\sqrt{\alpha_{t-1}}\left(\frac{x_{t}-\sqrt{1-\alpha_{t}}\cdot\hat{\varepsilon}_{t}}{\sqrt{\alpha_{t}}}\right)+\sqrt{1-\alpha_{t-1}}\cdot\hat{\varepsilon}_{t}." class="ltx_Math" display="block" id="S3.E3.m1"><semantics><mrow><mrow><msub><mi>x</mi><mrow><mi>t</mi><mo>−</mo><mn>1</mn></mrow></msub><mo>=</mo><mrow><mrow><msqrt><msub><mi>α</mi><mrow><mi>t</mi><mo>−</mo><mn>1</mn></mrow></msub></msqrt><mo lspace="0em" rspace="0em">​</mo><mrow><mo>(</mo><mfrac><mrow><msub><mi>x</mi><mi>t</mi></msub><mo>−</mo><mrow><msqrt><mrow><mn>1</mn><mo>−</mo><msub><mi>α</mi><mi>t</mi></msub></mrow></msqrt><mo lspace="0.222em" rspace="0.222em">⋅</mo><msub><mover accent="true"><mi>ε</mi><mo>^</mo></mover><mi>t</mi></msub></mrow></mrow><msqrt><msub><mi>α</mi><mi>t</mi></msub></msqrt></mfrac><mo>)</mo></mrow></mrow><mo>+</mo><mrow><msqrt><mrow><mn>1</mn><mo>−</mo><msub><mi>α</mi><mrow><mi>t</mi><mo>−</mo><mn>1</mn></mrow></msub></mrow></msqrt><mo lspace="0.222em" rspace="0.222em">⋅</mo><msub><mover accent="true"><mi>ε</mi><mo>^</mo></mover><mi>t</mi></msub></mrow></mrow></mrow><mo lspace="0em">.</mo></mrow><annotation encoding="application/x-tex">x_{t-1}=\sqrt{\alpha_{t-1}}\left(\frac{x_{t}-\sqrt{1-\alpha_{t}}\cdot\hat{\varepsilon}_{t}}{\sqrt{\alpha_{t}}}\right)+\sqrt{1-\alpha_{t-1}}\cdot\hat{\varepsilon}_{t}.</annotation></semantics></math></td>
+<td class="ltx_eqn_cell ltx_eqn_center_padright"></td>
+<td class="ltx_eqn_cell ltx_eqn_eqno ltx_align_middle ltx_align_right" rowspan="1"><span class="ltx_tag ltx_tag_equation ltx_align_right">(3)</span></td>
+</tr></tbody>
+</table>
+<p class="ltx_p">After <math alttext="T" class="ltx_Math" display="inline" id="S3.SS1.p3.m5"><semantics><mi>T</mi><annotation encoding="application/x-tex">T</annotation></semantics></math> iterations, we get <math alttext="x_{0}" class="ltx_Math" display="inline" id="S3.SS1.p3.m6"><semantics><msub><mi>x</mi><mn>0</mn></msub><annotation encoding="application/x-tex">x_{0}</annotation></semantics></math> and decode it to <math alttext="I" class="ltx_Math" display="inline" id="S3.SS1.p3.m7"><semantics><mi>I</mi><annotation encoding="application/x-tex">I</annotation></semantics></math> using the VQGAN decoder <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib10" title="">10</a>]</cite>.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+</section>
+<section class="ltx_subsection" id="S3.SS2">
+<h3 class="ltx_title ltx_title_subsection">
+<span class="ltx_tag ltx_tag_subsection">3.2 </span>Denoising from <math alttext="\mathcal{N}_{\text{normal}}" class="ltx_Math" display="inline" id="S3.SS2.m1"><semantics><msub><mi class="ltx_font_mathcaligraphic">𝒩</mi><mtext>normal</mtext></msub><annotation encoding="application/x-tex">\mathcal{N}_{\text{normal}}</annotation></semantics></math>? An Unreliable Inference Assumption</h3><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<figure class="ltx_figure ltx_minipage ltx_align_top ltx_align_floatright" id="S3.F3.fig1" style="width:195.1pt;"><img alt="Refer to caption" class="ltx_graphics ltx_img_landscape" height="596" id="S3.F3.g1" src="./SCP-Diff_ Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis_files/x3.png" width="830">
+<figcaption class="ltx_caption"><span class="ltx_tag ltx_tag_figure"><span class="ltx_text" style="font-size:90%;">Figure 3</span>: </span><span class="ltx_text" style="font-size:90%;">An empirical study of denoising priors. <span class="ltx_text" style="color:#BF8040;">Brown dotted</span> line denotes the FID denoising from <math alttext="\mathcal{N}_{\text{normal}}" class="ltx_Math" display="inline" id="S3.F3.m3"><semantics><msub><mi class="ltx_font_mathcaligraphic">𝒩</mi><mtext>normal</mtext></msub><annotation encoding="application/x-tex">\mathcal{N}_{\text{normal}}</annotation></semantics></math>, and the polyline illustrates the FID denoising from <math alttext="\mathcal{N}_{x_{0},\mu T}" class="ltx_Math" display="inline" id="S3.F3.m4"><semantics><msub><mi class="ltx_font_mathcaligraphic">𝒩</mi><mrow><msub><mi>x</mi><mn>0</mn></msub><mo>,</mo><mrow><mi>μ</mi><mo lspace="0em" rspace="0em">​</mo><mi>T</mi></mrow></mrow></msub><annotation encoding="application/x-tex">\mathcal{N}_{x_{0},\mu T}</annotation></semantics></math> introduced in main text.</span></figcaption>
+</figure><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<div class="ltx_para" id="S3.SS2.p1">
+<p class="ltx_p">Simply applying ControlNet <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib59" title="">59</a>]</cite> finetuning to the Semantic Image Synthesis (SIS) task results in suboptimal outcomes,
+such as monotonous color schemes, weird substuctures, or an inability to accurately follow semantic label masks,
+as illustrated in Figs.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S1.F2" title="Figure 2 ‣ 1 Introduction ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">2</span></a> and <a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S4.F7" title="Figure 7 ‣ 4.3 Joint Prior ‣ 4 Method ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">7</span></a>.
+To understand the underlying reasons for these issues, we perform an empirical analysis by finetuning on the ADE20K dataset.
+The results are reported in Fig.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S3.F3.fig1" title="Figure 3 ‣ 3.2 Denoising from 𝒩_&quot;normal&quot;? An Unreliable Inference Assumption ‣ 3 Preliminaries and Observations ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">3</span></a>, where we try to analyze the errors associated with the generated results compared to the images from the ADE20K dataset.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<div class="ltx_para" id="S3.SS2.p2">
+<p class="ltx_p">We introduce <math alttext="\mathcal{N}_{x_{0},\mu T}" class="ltx_Math" display="inline" id="S3.SS2.p2.m1"><semantics><msub><mi class="ltx_font_mathcaligraphic">𝒩</mi><mrow><msub><mi>x</mi><mn>0</mn></msub><mo>,</mo><mrow><mi>μ</mi><mo lspace="0em" rspace="0em">​</mo><mi>T</mi></mrow></mrow></msub><annotation encoding="application/x-tex">\mathcal{N}_{x_{0},\mu T}</annotation></semantics></math> as a means to investigate whether the score matching learning process, specifically the optimization of Eq.&nbsp;(<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S3.E2" title="Equation 2 ‣ 3.1 Preliminaries ‣ 3 Preliminaries and Observations ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">2</span></a>), incorporates any errors,</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<table class="ltx_equation ltx_eqn_table" id="S3.E4">
+<tbody><tr class="ltx_equation ltx_eqn_row ltx_align_baseline">
+<td class="ltx_eqn_cell ltx_eqn_center_padleft"></td>
+<td class="ltx_eqn_cell ltx_align_center"><math alttext="\mathcal{N}_{x_{0},\mu T}:=\mathcal{N}(\sqrt{\alpha_{\mu T}}x_{0},(1-\alpha_{\mu T})I)," class="ltx_Math" display="block" id="S3.E4.m1"><semantics><mrow><mrow><msub><mi class="ltx_font_mathcaligraphic">𝒩</mi><mrow><msub><mi>x</mi><mn>0</mn></msub><mo>,</mo><mrow><mi>μ</mi><mo lspace="0em" rspace="0em">​</mo><mi>T</mi></mrow></mrow></msub><mo>:=</mo><mrow><mi class="ltx_font_mathcaligraphic">𝒩</mi><mo lspace="0em" rspace="0em">​</mo><mrow><mo stretchy="false">(</mo><mrow><msqrt><msub><mi>α</mi><mrow><mi>μ</mi><mo lspace="0em" rspace="0em">​</mo><mi>T</mi></mrow></msub></msqrt><mo lspace="0em" rspace="0em">​</mo><msub><mi>x</mi><mn>0</mn></msub></mrow><mo>,</mo><mrow><mrow><mo stretchy="false">(</mo><mrow><mn>1</mn><mo>−</mo><msub><mi>α</mi><mrow><mi>μ</mi><mo lspace="0em" rspace="0em">​</mo><mi>T</mi></mrow></msub></mrow><mo stretchy="false">)</mo></mrow><mo lspace="0em" rspace="0em">​</mo><mi>I</mi></mrow><mo stretchy="false">)</mo></mrow></mrow></mrow><mo>,</mo></mrow><annotation encoding="application/x-tex">\mathcal{N}_{x_{0},\mu T}:=\mathcal{N}(\sqrt{\alpha_{\mu T}}x_{0},(1-\alpha_{\mu T})I),</annotation></semantics></math></td>
+<td class="ltx_eqn_cell ltx_eqn_center_padright"></td>
+<td class="ltx_eqn_cell ltx_eqn_eqno ltx_align_middle ltx_align_right" rowspan="1"><span class="ltx_tag ltx_tag_equation ltx_align_right">(4)</span></td>
+</tr></tbody>
+</table>
+<p class="ltx_p">Intuitively, for each pair of <math alttext="(x_{0},M)" class="ltx_Math" display="inline" id="S3.SS2.p2.m2"><semantics><mrow><mo stretchy="false">(</mo><msub><mi>x</mi><mn>0</mn></msub><mo>,</mo><mi>M</mi><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">(x_{0},M)</annotation></semantics></math>, we supply the denoising model with <math alttext="x_{\mu T}" class="ltx_Math" display="inline" id="S3.SS2.p2.m3"><semantics><msub><mi>x</mi><mrow><mi>μ</mi><mo lspace="0em" rspace="0em">​</mo><mi>T</mi></mrow></msub><annotation encoding="application/x-tex">x_{\mu T}</annotation></semantics></math> (as defined in Eq.&nbsp;(<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S3.E1" title="Equation 1 ‣ 3.1 Preliminaries ‣ 3 Preliminaries and Observations ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">1</span></a>), <math alttext="\mu\in[0,1]" class="ltx_Math" display="inline" id="S3.SS2.p2.m4"><semantics><mrow><mi>μ</mi><mo>∈</mo><mrow><mo stretchy="false">[</mo><mn>0</mn><mo>,</mo><mn>1</mn><mo stretchy="false">]</mo></mrow></mrow><annotation encoding="application/x-tex">\mu\in[0,1]</annotation></semantics></math>) and the condition branch with <math alttext="M" class="ltx_Math" display="inline" id="S3.SS2.p2.m5"><semantics><mi>M</mi><annotation encoding="application/x-tex">M</annotation></semantics></math>, followed by assessing the resultant generation using the FID score.
+Although an increase in the FID score is expected with the progression of the denoising steps <math alttext="{\mu T}" class="ltx_Math" display="inline" id="S3.SS2.p2.m6"><semantics><mrow><mi>μ</mi><mo lspace="0em" rspace="0em">​</mo><mi>T</mi></mrow><annotation encoding="application/x-tex">{\mu T}</annotation></semantics></math> (Fig.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S3.F3.fig1" title="Figure 3 ‣ 3.2 Denoising from 𝒩_&quot;normal&quot;? An Unreliable Inference Assumption ‣ 3 Preliminaries and Observations ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">3</span></a>(b)), a significant discrepancy (Fig.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S3.F3.fig1" title="Figure 3 ‣ 3.2 Denoising from 𝒩_&quot;normal&quot;? An Unreliable Inference Assumption ‣ 3 Preliminaries and Observations ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">3</span></a>(a)) remains between the denoising from <math alttext="\mathcal{N}_{x_{0},T}" class="ltx_Math" display="inline" id="S3.SS2.p2.m7"><semantics><msub><mi class="ltx_font_mathcaligraphic">𝒩</mi><mrow><msub><mi>x</mi><mn>0</mn></msub><mo>,</mo><mi>T</mi></mrow></msub><annotation encoding="application/x-tex">\mathcal{N}_{x_{0},T}</annotation></semantics></math> (<math alttext="\mu=1" class="ltx_Math" display="inline" id="S3.SS2.p2.m8"><semantics><mrow><mi>μ</mi><mo>=</mo><mn>1</mn></mrow><annotation encoding="application/x-tex">\mu=1</annotation></semantics></math>) and a standard denoising inference process, <math alttext="\mathcal{N}_{\text{normal}}" class="ltx_Math" display="inline" id="S3.SS2.p2.m9"><semantics><msub><mi class="ltx_font_mathcaligraphic">𝒩</mi><mtext>normal</mtext></msub><annotation encoding="application/x-tex">\mathcal{N}_{\text{normal}}</annotation></semantics></math>.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<div class="ltx_para" id="S3.SS2.p3">
+<p class="ltx_p">The empirical study reveals that the common inference assumption that <math alttext="x_{T}" class="ltx_Math" display="inline" id="S3.SS2.p3.m1"><semantics><msub><mi>x</mi><mi>T</mi></msub><annotation encoding="application/x-tex">x_{T}</annotation></semantics></math> should closely resemble <math alttext="\mathcal{N}_{\text{normal}}" class="ltx_Math" display="inline" id="S3.SS2.p3.m2"><semantics><msub><mi class="ltx_font_mathcaligraphic">𝒩</mi><mtext>normal</mtext></msub><annotation encoding="application/x-tex">\mathcal{N}_{\text{normal}}</annotation></semantics></math> is unreliable.
+This argument is also supported by the analysis presented in <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib21" title="">21</a>, <a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib58" title="">58</a>]</cite>, arguing that current settings of <math alttext="\alpha_{t}" class="ltx_Math" display="inline" id="S3.SS2.p3.m3"><semantics><msub><mi>α</mi><mi>t</mi></msub><annotation encoding="application/x-tex">\alpha_{t}</annotation></semantics></math> in practice can make the denoising model distinguish between initialization samples (namely <math alttext="x_{T}" class="ltx_Math" display="inline" id="S3.SS2.p3.m4"><semantics><msub><mi>x</mi><mi>T</mi></msub><annotation encoding="application/x-tex">x_{T}</annotation></semantics></math> in our study) in training and testing cases.
+Nevertheless, their proposed solution, which involves retraining diffusion models, is costly and does not leverage important domain knowledge of semantic image synthesis, which demands (i) a comprehensive grasp of scene layouts from segmentation masks and (ii) adherence to pixel-wise dense semantic label maps at the same time.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<figure class="ltx_figure" id="S3.F4"><img alt="Refer to caption" class="ltx_graphics ltx_centering ltx_img_landscape" height="485" id="S3.F4.g1" src="./SCP-Diff_ Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis_files/x4.png" width="664">
+<figcaption class="ltx_caption ltx_centering"><span class="ltx_tag ltx_tag_figure"><span class="ltx_text" style="font-size:90%;">Figure 4</span>: </span><span class="ltx_text ltx_font_bold" style="font-size:90%;">Overview of our proposed framework. <math alttext="\mathcal{N}" class="ltx_Math" display="inline" id="S3.F4.m2"><semantics><mi class="ltx_font_mathcaligraphic">𝒩</mi><annotation encoding="application/x-tex">\mathcal{N}</annotation></semantics></math> stands for Gaussian distribution.</span></figcaption>
+</figure><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</section>
+</section>
+<section class="ltx_section" id="S4">
+<h2 class="ltx_title ltx_title_section">
+<span class="ltx_tag ltx_tag_section">4 </span>Method</h2><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<section class="ltx_subsection" id="S4.SS1">
+<h3 class="ltx_title ltx_title_subsection">
+<span class="ltx_tag ltx_tag_subsection">4.1 </span>Overview</h3><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<div class="ltx_para" id="S4.SS1.p1">
+<p class="ltx_p">In Fig.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S3.F4" title="Figure 4 ‣ 3.2 Denoising from 𝒩_&quot;normal&quot;? An Unreliable Inference Assumption ‣ 3 Preliminaries and Observations ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">4</span></a>, we provide an overview of our proposed framework, which is structured into two main stages: the preparation of latent priors and the application of these pre-computed latent priors during inference.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<div class="ltx_para" id="S4.SS1.p2">
+<p class="ltx_p"><span class="ltx_text ltx_font_bold">Noise Prior Preparation.</span> With a set of <math alttext="N" class="ltx_Math" display="inline" id="S4.SS1.p2.m1"><semantics><mi>N</mi><annotation encoding="application/x-tex">N</annotation></semantics></math> reference images, this phase involves reducing these images into latent priors, approximated by Gaussian distributions. Initially, the images are transformed into the latent space using a pretrained VQGAN <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib10" title="">10</a>]</cite> encoder, followed by computing the means and variances. Depending on the type of prior needed, we apply Eq.&nbsp;(<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S4.E5" title="Equation 5 ‣ 4.2 Exploring Spatial Prior and Categorical Prior ‣ 4 Method ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">5</span></a>) for the spatial prior, Eq.&nbsp;(<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S4.E7" title="Equation 7 ‣ 4.2 Exploring Spatial Prior and Categorical Prior ‣ 4 Method ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">7</span></a>) for the categorical prior, and Eq.&nbsp;(<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S4.E8" title="Equation 8 ‣ 4.3 Joint Prior ‣ 4 Method ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">8</span></a>) for the joint prior.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<div class="ltx_para" id="S4.SS1.p3">
+<p class="ltx_p"><span class="ltx_text ltx_font_bold">Inference with Noise Prior.</span> We first assemble the latent prior distribution map aligned with the provided downsampled label map <math alttext="M^{\prime}" class="ltx_Math" display="inline" id="S4.SS1.p3.m1"><semantics><msup><mi>M</mi><mo>′</mo></msup><annotation encoding="application/x-tex">M^{\prime}</annotation></semantics></math>.
+For the spatial prior, we directly replicate it. Otherwise, <math alttext="M^{\prime}" class="ltx_Math" display="inline" id="S4.SS1.p3.m2"><semantics><msup><mi>M</mi><mo>′</mo></msup><annotation encoding="application/x-tex">M^{\prime}</annotation></semantics></math> is used to index the specified prior on a token-by-token basis to construct a distribution map.
+From this distribution, we sample a latent representation and introduce noise for <math alttext="\mu T" class="ltx_Math" display="inline" id="S4.SS1.p3.m3"><semantics><mrow><mi>μ</mi><mo lspace="0em" rspace="0em">​</mo><mi>T</mi></mrow><annotation encoding="application/x-tex">\mu T</annotation></semantics></math> steps to create the noise prior.
+This noise prior is then processed through the fine-tuned ControlNet <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib59" title="">59</a>]</cite>, which denoises the last <math alttext="\mu T" class="ltx_Math" display="inline" id="S4.SS1.p3.m4"><semantics><mrow><mi>μ</mi><mo lspace="0em" rspace="0em">​</mo><mi>T</mi></mrow><annotation encoding="application/x-tex">\mu T</annotation></semantics></math> steps. The final step involves utilizing the pretrained VQGAN <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib10" title="">10</a>]</cite> decoder to reconstruct the generated image.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+</section>
+<section class="ltx_subsection" id="S4.SS2">
+<h3 class="ltx_title ltx_title_subsection">
+<span class="ltx_tag ltx_tag_subsection">4.2 </span>Exploring Spatial Prior and Categorical Prior</h3><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<div class="ltx_para" id="S4.SS2.p1">
+<p class="ltx_p">With <math alttext="N" class="ltx_Math" display="inline" id="S4.SS2.p1.m1"><semantics><mi>N</mi><annotation encoding="application/x-tex">N</annotation></semantics></math> reference latent images and their associated masks <math alttext="\{(x^{(i)}_{0},M^{(i)})\}_{i=1}^{N}" class="ltx_Math" display="inline" id="S4.SS2.p1.m2"><semantics><msubsup><mrow><mo stretchy="false">{</mo><mrow><mo stretchy="false">(</mo><msubsup><mi>x</mi><mn>0</mn><mrow><mo stretchy="false">(</mo><mi>i</mi><mo stretchy="false">)</mo></mrow></msubsup><mo>,</mo><msup><mi>M</mi><mrow><mo stretchy="false">(</mo><mi>i</mi><mo stretchy="false">)</mo></mrow></msup><mo stretchy="false">)</mo></mrow><mo stretchy="false">}</mo></mrow><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mi>N</mi></msubsup><annotation encoding="application/x-tex">\{(x^{(i)}_{0},M^{(i)})\}_{i=1}^{N}</annotation></semantics></math> from the dataset, our objective is to reduce them into noise priors <math alttext="\mathcal{N}_{x_{\mu T}}" class="ltx_Math" display="inline" id="S4.SS2.p1.m3"><semantics><msub><mi class="ltx_font_mathcaligraphic">𝒩</mi><msub><mi>x</mi><mrow><mi>μ</mi><mo lspace="0em" rspace="0em">​</mo><mi>T</mi></mrow></msub></msub><annotation encoding="application/x-tex">\mathcal{N}_{x_{\mu T}}</annotation></semantics></math> which aligns with the training trajectory of noise distributions, facilitating low-error inference.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<figure class="ltx_figure" id="S4.F5"><img alt="Refer to caption" class="ltx_graphics ltx_centering ltx_img_landscape" height="395" id="S4.F5.g1" src="./SCP-Diff_ Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis_files/x5.png" width="581">
+<figcaption class="ltx_caption ltx_centering"><span class="ltx_tag ltx_tag_figure"><span class="ltx_text" style="font-size:90%;">Figure 5</span>: </span><span class="ltx_text ltx_font_bold" style="font-size:90%;">Case study on spatial prior.<span class="ltx_text ltx_font_medium"> We provided the finetuned ControlNet <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib59" title="">59</a>]</cite> with identical semantic label maps (middle on the left, where white pixels represent ’unlabeled’), but introduced different priors, spatial prior (above) and normal prior (below). We visualize attention maps of decoder blocks where the query region is highlighted with a ‘<span class="ltx_text" style="color:#00FF00;">✕</span>’. The images beneath the attention map masks represent the ultimate decoding outcomes and are included solely for visualization purposes.
+</span></span></figcaption>
+</figure><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<div class="ltx_para" id="S4.SS2.p2">
+<p class="ltx_p"><span class="ltx_text ltx_font_bold">Spatial Prior.</span>
+Given that the training process is focused on minimizing the score matching loss (Eq.&nbsp;(<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S3.E2" title="Equation 2 ‣ 3.1 Preliminaries ‣ 3 Preliminaries and Observations ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">2</span></a>)) for each instance of <math alttext="x_{0}" class="ltx_Math" display="inline" id="S4.SS2.p2.m1"><semantics><msub><mi>x</mi><mn>0</mn></msub><annotation encoding="application/x-tex">x_{0}</annotation></semantics></math> in expectation, with the theoretical premise that every <math alttext="x_{0}" class="ltx_Math" display="inline" id="S4.SS2.p2.m2"><semantics><msub><mi>x</mi><mn>0</mn></msub><annotation encoding="application/x-tex">x_{0}</annotation></semantics></math> has an equal impact on the ultimately learned training noise distribution, our initial step is to diminish the reference latent images <math alttext="\{x^{(i)}_{0}\}_{i=1}^{N}" class="ltx_Math" display="inline" id="S4.SS2.p2.m3"><semantics><msubsup><mrow><mo stretchy="false">{</mo><msubsup><mi>x</mi><mn>0</mn><mrow><mo stretchy="false">(</mo><mi>i</mi><mo stretchy="false">)</mo></mrow></msubsup><mo stretchy="false">}</mo></mrow><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mi>N</mi></msubsup><annotation encoding="application/x-tex">\{x^{(i)}_{0}\}_{i=1}^{N}</annotation></semantics></math> across the batch dimension.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<div class="ltx_para" id="S4.SS2.p3">
+<p class="ltx_p">More specifically, we define the spatial prior as,</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<table class="ltx_equation ltx_eqn_table" id="S4.E5">
+<tbody><tr class="ltx_equation ltx_eqn_row ltx_align_baseline">
+<td class="ltx_eqn_cell ltx_eqn_center_padleft"></td>
+<td class="ltx_eqn_cell ltx_align_center"><math alttext="\mathcal{N}_{\text{spatial}}:=\mathcal{N}\left(\sum_{i=1}^{N}\frac{x_{0}^{(i)}}{N},\left[\sum_{i=1}^{N}\frac{1}{N}{\left[x_{0}^{(i)}-\mu(x_{0}^{(i)})\right]^{2}}\right]\odot I_{H^{\prime}\times W^{\prime}\times 4}\right)," class="ltx_Math" display="block" id="S4.E5.m1"><semantics><mrow><mrow><msub><mi class="ltx_font_mathcaligraphic">𝒩</mi><mtext>spatial</mtext></msub><mo>:=</mo><mrow><mi class="ltx_font_mathcaligraphic">𝒩</mi><mo lspace="0em" rspace="0em">​</mo><mrow><mo>(</mo><mrow><munderover><mo lspace="0em" movablelimits="false">∑</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mi>N</mi></munderover><mfrac><msubsup><mi>x</mi><mn>0</mn><mrow><mo stretchy="false">(</mo><mi>i</mi><mo stretchy="false">)</mo></mrow></msubsup><mi>N</mi></mfrac></mrow><mo>,</mo><mrow><mrow><mo>[</mo><mrow><munderover><mo lspace="0em" movablelimits="false">∑</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mi>N</mi></munderover><mrow><mfrac><mn>1</mn><mi>N</mi></mfrac><mo lspace="0em" rspace="0em">​</mo><msup><mrow><mo>[</mo><mrow><msubsup><mi>x</mi><mn>0</mn><mrow><mo stretchy="false">(</mo><mi>i</mi><mo stretchy="false">)</mo></mrow></msubsup><mo>−</mo><mrow><mi>μ</mi><mo lspace="0em" rspace="0em">​</mo><mrow><mo stretchy="false">(</mo><msubsup><mi>x</mi><mn>0</mn><mrow><mo stretchy="false">(</mo><mi>i</mi><mo stretchy="false">)</mo></mrow></msubsup><mo stretchy="false">)</mo></mrow></mrow></mrow><mo>]</mo></mrow><mn>2</mn></msup></mrow></mrow><mo rspace="0.055em">]</mo></mrow><mo rspace="0.222em">⊙</mo><msub><mi>I</mi><mrow><msup><mi>H</mi><mo>′</mo></msup><mo lspace="0.222em" rspace="0.222em">×</mo><msup><mi>W</mi><mo>′</mo></msup><mo lspace="0.222em" rspace="0.222em">×</mo><mn>4</mn></mrow></msub></mrow><mo>)</mo></mrow></mrow></mrow><mo>,</mo></mrow><annotation encoding="application/x-tex">\mathcal{N}_{\text{spatial}}:=\mathcal{N}\left(\sum_{i=1}^{N}\frac{x_{0}^{(i)}}{N},\left[\sum_{i=1}^{N}\frac{1}{N}{\left[x_{0}^{(i)}-\mu(x_{0}^{(i)})\right]^{2}}\right]\odot I_{H^{\prime}\times W^{\prime}\times 4}\right),</annotation></semantics></math></td>
+<td class="ltx_eqn_cell ltx_eqn_center_padright"></td>
+<td class="ltx_eqn_cell ltx_eqn_eqno ltx_align_middle ltx_align_right" rowspan="1"><span class="ltx_tag ltx_tag_equation ltx_align_right">(5)</span></td>
+</tr></tbody>
+</table>
+<p class="ltx_p">where <math alttext="\odot" class="ltx_Math" display="inline" id="S4.SS2.p3.m1"><semantics><mo>⊙</mo><annotation encoding="application/x-tex">\odot</annotation></semantics></math> denotes the Hadamard product. For the sake of simplification in our reduction process, we choose not to model the correlations between spatial tokens collectively, treating each spatial location as an individual marginal distribution instead. For initializing noise values for the inference process started at <math alttext="\mu T" class="ltx_Math" display="inline" id="S4.SS2.p3.m2"><semantics><mrow><mi>μ</mi><mo lspace="0em" rspace="0em">​</mo><mi>T</mi></mrow><annotation encoding="application/x-tex">\mu T</annotation></semantics></math>, we sample from,</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<table class="ltx_equation ltx_eqn_table" id="S4.E6">
+<tbody><tr class="ltx_equation ltx_eqn_row ltx_align_baseline">
+<td class="ltx_eqn_cell ltx_eqn_center_padleft"></td>
+<td class="ltx_eqn_cell ltx_align_center"><math alttext="\mathcal{N}_{\text{spatial},\mu T}:=\mathcal{N}\left(\sqrt{\alpha_{\mu T}}\cdot x_{\text{spatial}},(1-\alpha_{\mu T})I\right),\ \text{where}\ x_{\text{spatial}}\sim\mathcal{N}_{\text{spatial}}." class="ltx_Math" display="block" id="S4.E6.m1"><semantics><mrow><mrow><mrow><msub><mi class="ltx_font_mathcaligraphic">𝒩</mi><mrow><mtext>spatial</mtext><mo>,</mo><mrow><mi>μ</mi><mo lspace="0em" rspace="0em">​</mo><mi>T</mi></mrow></mrow></msub><mo>:=</mo><mrow><mi class="ltx_font_mathcaligraphic">𝒩</mi><mo lspace="0em" rspace="0em">​</mo><mrow><mo>(</mo><mrow><msqrt><msub><mi>α</mi><mrow><mi>μ</mi><mo lspace="0em" rspace="0em">​</mo><mi>T</mi></mrow></msub></msqrt><mo lspace="0.222em" rspace="0.222em">⋅</mo><msub><mi>x</mi><mtext>spatial</mtext></msub></mrow><mo>,</mo><mrow><mrow><mo stretchy="false">(</mo><mrow><mn>1</mn><mo>−</mo><msub><mi>α</mi><mrow><mi>μ</mi><mo lspace="0em" rspace="0em">​</mo><mi>T</mi></mrow></msub></mrow><mo stretchy="false">)</mo></mrow><mo lspace="0em" rspace="0em">​</mo><mi>I</mi></mrow><mo>)</mo></mrow></mrow></mrow><mo rspace="0.667em">,</mo><mrow><mrow><mtext>where</mtext><mo lspace="0.500em" rspace="0em">​</mo><msub><mi>x</mi><mtext>spatial</mtext></msub></mrow><mo>∼</mo><msub><mi class="ltx_font_mathcaligraphic">𝒩</mi><mtext>spatial</mtext></msub></mrow></mrow><mo lspace="0em">.</mo></mrow><annotation encoding="application/x-tex">\mathcal{N}_{\text{spatial},\mu T}:=\mathcal{N}\left(\sqrt{\alpha_{\mu T}}\cdot x_{\text{spatial}},(1-\alpha_{\mu T})I\right),\ \text{where}\ x_{\text{spatial}}\sim\mathcal{N}_{\text{spatial}}.</annotation></semantics></math></td>
+<td class="ltx_eqn_cell ltx_eqn_center_padright"></td>
+<td class="ltx_eqn_cell ltx_eqn_eqno ltx_align_middle ltx_align_right" rowspan="1"><span class="ltx_tag ltx_tag_equation ltx_align_right">(6)</span></td>
+</tr></tbody>
+</table>
+</div>
+<div class="ltx_para" id="S4.SS2.p4">
+<p class="ltx_p">So, what is encoded by the spatial prior? To answer this, we conducted a case study, illustrated in Fig.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S4.F5" title="Figure 5 ‣ 4.2 Exploring Spatial Prior and Categorical Prior ‣ 4 Method ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">5</span></a>. From the analysis, we see that the group using spatial priors exhibits a broader receptive field in constructing scene layouts, in contrast to the group employing normal priors, which quickly focuses its attention narrowly on local fields. This distinction sheds light on why the spatial prior group can generate completed scenes with less weird sub-structures, while the normal prior group’s output resembles cropping and pasting objects following similar shape masks.
+Further insights from Fig.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S4.F7" title="Figure 7 ‣ 4.3 Joint Prior ‣ 4 Method ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">7</span></a> demonstrate that the use of spatial priors facilitates the production of images that are consistent with the dataset style and enriched with a wider spectrum of colors and textures.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<figure class="ltx_figure" id="S4.F6"><img alt="Refer to caption" class="ltx_graphics ltx_centering ltx_img_landscape" height="461" id="S4.F6.g1" src="./SCP-Diff_ Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis_files/x6.png" width="622">
+<figcaption class="ltx_caption ltx_centering"><span class="ltx_tag ltx_tag_figure"><span class="ltx_text" style="font-size:90%;">Figure 6</span>: </span><span class="ltx_text ltx_font_bold" style="font-size:90%;">Case study on categorial prior. <span class="ltx_text ltx_font_medium">
+We examine the intermediate features of encoder blocks from the middle of the denoising process where the object shapes begin to form <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib49" title="">49</a>, <a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib2" title="">2</a>, <a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib4" title="">4</a>]</cite>.
+The cross-attention score map is computed for these features against the language embeddings corresponding to various categories. It’s important to note that this extra categorical information from natural language is utilized solely for visualization and does <span class="ltx_text ltx_font_italic">not</span> used in the actual denoising process. The denoiser exclusively identifies categories through the semantic mask and our categorical prior.
+</span></span></figcaption>
+</figure><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<div class="ltx_para" id="S4.SS2.p5">
+<p class="ltx_p"><span class="ltx_text ltx_font_bold">Categorical Prior.</span>
+While spatial priors succeed in achieving global attention across the scene to construct scene layouts with fidelity, they fall short in incorporating class-specific information.
+This shortfall becomes apparent through hallucinatory artifacts, such as sketching buildings in the sky or drawing lamps on walls, as depicted in Fig.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S1.F2" title="Figure 2 ‣ 1 Introduction ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">2</span></a>(a, b).
+We believe these hallucinations stem from the imcompatibility between the spatial noise prior (which features a mix of class modes after reduction) and ControlNet’s control branch (which is only trained to denoise noised tokens of corresponding classes with the label mask).
+This mismatch confuses the control branch, leading to the generation of residuals (added back to the SD branch) that are less effective in denoising the current sample. Such errors accumulate along the denoising trajectory, potentially exacerbating the denoising process further away from the intended trajectory.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<div class="ltx_para" id="S4.SS2.p6">
+<p class="ltx_p">Therefore, we delve into the analysis of running statistics on a class-specific basis, calculating a categorical prior for each class. Initially, we downscale <math alttext="M" class="ltx_Math" display="inline" id="S4.SS2.p6.m1"><semantics><mi>M</mi><annotation encoding="application/x-tex">M</annotation></semantics></math> to <math alttext="M^{\prime}\in\mathbb{N}^{H^{\prime}\times W^{\prime}}" class="ltx_Math" display="inline" id="S4.SS2.p6.m2"><semantics><mrow><msup><mi>M</mi><mo>′</mo></msup><mo>∈</mo><msup><mi>ℕ</mi><mrow><msup><mi>H</mi><mo>′</mo></msup><mo lspace="0.222em" rspace="0.222em">×</mo><msup><mi>W</mi><mo>′</mo></msup></mrow></msup></mrow><annotation encoding="application/x-tex">M^{\prime}\in\mathbb{N}^{H^{\prime}\times W^{\prime}}</annotation></semantics></math> through nearest pixel selection, employing a scale factor of <math alttext="\frac{H}{H^{\prime}}" class="ltx_Math" display="inline" id="S4.SS2.p6.m3"><semantics><mfrac><mi>H</mi><msup><mi>H</mi><mo>′</mo></msup></mfrac><annotation encoding="application/x-tex">\frac{H}{H^{\prime}}</annotation></semantics></math>. Subsequently, for <math alttext="N" class="ltx_Math" display="inline" id="S4.SS2.p6.m4"><semantics><mi>N</mi><annotation encoding="application/x-tex">N</annotation></semantics></math> reference images, we organize distinct sets <math alttext="N_{c}" class="ltx_Math" display="inline" id="S4.SS2.p6.m5"><semantics><msub><mi>N</mi><mi>c</mi></msub><annotation encoding="application/x-tex">N_{c}</annotation></semantics></math> for each class <math alttext="c" class="ltx_Math" display="inline" id="S4.SS2.p6.m6"><semantics><mi>c</mi><annotation encoding="application/x-tex">c</annotation></semantics></math> in the set of classes <math alttext="C" class="ltx_Math" display="inline" id="S4.SS2.p6.m7"><semantics><mi>C</mi><annotation encoding="application/x-tex">C</annotation></semantics></math>, which comprise encoded tokens of dimension <math alttext="1\times 4" class="ltx_Math" display="inline" id="S4.SS2.p6.m8"><semantics><mrow><mn>1</mn><mo lspace="0.222em" rspace="0.222em">×</mo><mn>4</mn></mrow><annotation encoding="application/x-tex">1\times 4</annotation></semantics></math>. Following this, we compute the mean and standard deviation for each class to achieve a class-wise statistical reduction.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<table class="ltx_equation ltx_eqn_table" id="S4.E7">
+<tbody><tr class="ltx_equation ltx_eqn_row ltx_align_baseline">
+<td class="ltx_eqn_cell ltx_eqn_center_padleft"></td>
+<td class="ltx_eqn_cell ltx_align_center"><math alttext="\mathcal{N}_{\text{categorical},c}:=\mathcal{N}\left(\mathrm{Mean}\left[N_{c}\right],\mathrm{Var}\left[N_{c}\right]\right)." class="ltx_Math" display="block" id="S4.E7.m1"><semantics><mrow><mrow><msub><mi class="ltx_font_mathcaligraphic">𝒩</mi><mrow><mtext>categorical</mtext><mo>,</mo><mi>c</mi></mrow></msub><mo>:=</mo><mrow><mi class="ltx_font_mathcaligraphic">𝒩</mi><mo lspace="0em" rspace="0em">​</mo><mrow><mo>(</mo><mrow><mi>Mean</mi><mo lspace="0em" rspace="0em">​</mo><mrow><mo>[</mo><msub><mi>N</mi><mi>c</mi></msub><mo>]</mo></mrow></mrow><mo>,</mo><mrow><mi>Var</mi><mo lspace="0em" rspace="0em">​</mo><mrow><mo>[</mo><msub><mi>N</mi><mi>c</mi></msub><mo>]</mo></mrow></mrow><mo>)</mo></mrow></mrow></mrow><mo lspace="0em">.</mo></mrow><annotation encoding="application/x-tex">\mathcal{N}_{\text{categorical},c}:=\mathcal{N}\left(\mathrm{Mean}\left[N_{c}\right],\mathrm{Var}\left[N_{c}\right]\right).</annotation></semantics></math></td>
+<td class="ltx_eqn_cell ltx_eqn_center_padright"></td>
+<td class="ltx_eqn_cell ltx_eqn_eqno ltx_align_middle ltx_align_right" rowspan="1"><span class="ltx_tag ltx_tag_equation ltx_align_right">(7)</span></td>
+</tr></tbody>
+</table>
+</div>
+<div class="ltx_para" id="S4.SS2.p7">
+<p class="ltx_p">The definition of <math alttext="\mathcal{N}_{\text{categorical},c,\mu T}" class="ltx_Math" display="inline" id="S4.SS2.p7.m1"><semantics><msub><mi class="ltx_font_mathcaligraphic">𝒩</mi><mrow><mtext>categorical</mtext><mo>,</mo><mi>c</mi><mo>,</mo><mrow><mi>μ</mi><mo lspace="0em" rspace="0em">​</mo><mi>T</mi></mrow></mrow></msub><annotation encoding="application/x-tex">\mathcal{N}_{\text{categorical},c,\mu T}</annotation></semantics></math> is a replication of Eq.&nbsp;(<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S4.E6" title="Equation 6 ‣ 4.2 Exploring Spatial Prior and Categorical Prior ‣ 4 Method ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">6</span></a>).
+To examine the knowledge encoded in the categorical prior, we also conduct a case study in Fig.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S4.F6" title="Figure 6 ‣ 4.2 Exploring Spatial Prior and Categorical Prior ‣ 4 Method ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">6</span></a>.
+We find that the latent features denoised from the categorical prior achieve a multi-modal understanding of natural languages at the stage of object shaping.
+This can explain why our categorical prior can generate results that have better alignment with the given semantic mask.
+However, simply using the categorical prior makes the color scheme revert to a monotonous manner.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+</section>
+<section class="ltx_subsection" id="S4.SS3">
+<h3 class="ltx_title ltx_title_subsection">
+<span class="ltx_tag ltx_tag_subsection">4.3 </span>Joint Prior</h3><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<div class="ltx_para" id="S4.SS3.p1">
+<p class="ltx_p">In Sec.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S4.SS2" title="4.2 Exploring Spatial Prior and Categorical Prior ‣ 4 Method ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">4.2</span></a>, we explore spatial prior, which aids in constructing scene layouts but falls short in generalizing to class-specific details, and class priors, which excel in generating localized objects of a certain class, yet lack comprehensive global attention. In this section, we introduce a combined prior that effectively merges these two aspects, which we dub as <span class="ltx_text ltx_font_bold">joint prior</span>.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<div class="ltx_para" id="S4.SS3.p2">
+<p class="ltx_p">The calculation of the joint prior, <math alttext="\mathcal{N}_{\text{joint}}" class="ltx_Math" display="inline" id="S4.SS3.p2.m1"><semantics><msub><mi class="ltx_font_mathcaligraphic">𝒩</mi><mtext>joint</mtext></msub><annotation encoding="application/x-tex">\mathcal{N}_{\text{joint}}</annotation></semantics></math>, can be formulated as follows. For <math alttext="N" class="ltx_Math" display="inline" id="S4.SS3.p2.m2"><semantics><mi>N</mi><annotation encoding="application/x-tex">N</annotation></semantics></math> reference images, we use different sets <math alttext="N_{x,y,c}" class="ltx_Math" display="inline" id="S4.SS3.p2.m3"><semantics><msub><mi>N</mi><mrow><mi>x</mi><mo>,</mo><mi>y</mi><mo>,</mo><mi>c</mi></mrow></msub><annotation encoding="application/x-tex">N_{x,y,c}</annotation></semantics></math> to store encoded tokens with dimensions <math alttext="1\times 4" class="ltx_Math" display="inline" id="S4.SS3.p2.m4"><semantics><mrow><mn>1</mn><mo lspace="0.222em" rspace="0.222em">×</mo><mn>4</mn></mrow><annotation encoding="application/x-tex">1\times 4</annotation></semantics></math>.
+Subsequently, the mean and variance are calculated for each tuple <math alttext="(x,y,c)" class="ltx_Math" display="inline" id="S4.SS3.p2.m5"><semantics><mrow><mo stretchy="false">(</mo><mi>x</mi><mo>,</mo><mi>y</mi><mo>,</mo><mi>c</mi><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">(x,y,c)</annotation></semantics></math>, where <math alttext="x\in[0,H^{\prime}),y\in[0,W^{\prime}),c\in C" class="ltx_Math" display="inline" id="S4.SS3.p2.m6"><semantics><mrow><mrow><mi>x</mi><mo>∈</mo><mrow><mo stretchy="false">[</mo><mn>0</mn><mo>,</mo><msup><mi>H</mi><mo>′</mo></msup><mo stretchy="false">)</mo></mrow></mrow><mo>,</mo><mrow><mrow><mi>y</mi><mo>∈</mo><mrow><mo stretchy="false">[</mo><mn>0</mn><mo>,</mo><msup><mi>W</mi><mo>′</mo></msup><mo stretchy="false">)</mo></mrow></mrow><mo>,</mo><mrow><mi>c</mi><mo>∈</mo><mi>C</mi></mrow></mrow></mrow><annotation encoding="application/x-tex">x\in[0,H^{\prime}),y\in[0,W^{\prime}),c\in C</annotation></semantics></math>,</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<table class="ltx_equation ltx_eqn_table" id="S4.E8">
+<tbody><tr class="ltx_equation ltx_eqn_row ltx_align_baseline">
+<td class="ltx_eqn_cell ltx_eqn_center_padleft"></td>
+<td class="ltx_eqn_cell ltx_align_center"><math alttext="\mathcal{N}_{\text{joint},x,y,c}:=\mathcal{N}\left(\mathrm{Mean}\left[N_{x,y,c}\right],\mathrm{Var}\left[N_{x,y,c}\right]\right)." class="ltx_Math" display="block" id="S4.E8.m1"><semantics><mrow><mrow><msub><mi class="ltx_font_mathcaligraphic">𝒩</mi><mrow><mtext>joint</mtext><mo>,</mo><mi>x</mi><mo>,</mo><mi>y</mi><mo>,</mo><mi>c</mi></mrow></msub><mo>:=</mo><mrow><mi class="ltx_font_mathcaligraphic">𝒩</mi><mo lspace="0em" rspace="0em">​</mo><mrow><mo>(</mo><mrow><mi>Mean</mi><mo lspace="0em" rspace="0em">​</mo><mrow><mo>[</mo><msub><mi>N</mi><mrow><mi>x</mi><mo>,</mo><mi>y</mi><mo>,</mo><mi>c</mi></mrow></msub><mo>]</mo></mrow></mrow><mo>,</mo><mrow><mi>Var</mi><mo lspace="0em" rspace="0em">​</mo><mrow><mo>[</mo><msub><mi>N</mi><mrow><mi>x</mi><mo>,</mo><mi>y</mi><mo>,</mo><mi>c</mi></mrow></msub><mo>]</mo></mrow></mrow><mo>)</mo></mrow></mrow></mrow><mo lspace="0em">.</mo></mrow><annotation encoding="application/x-tex">\mathcal{N}_{\text{joint},x,y,c}:=\mathcal{N}\left(\mathrm{Mean}\left[N_{x,y,c}\right],\mathrm{Var}\left[N_{x,y,c}\right]\right).</annotation></semantics></math></td>
+<td class="ltx_eqn_cell ltx_eqn_center_padright"></td>
+<td class="ltx_eqn_cell ltx_eqn_eqno ltx_align_middle ltx_align_right" rowspan="1"><span class="ltx_tag ltx_tag_equation ltx_align_right">(8)</span></td>
+</tr></tbody>
+</table>
+</div>
+<div class="ltx_para" id="S4.SS3.p3">
+<p class="ltx_p">In instances where the sample size for a given tuple is excessively small, we revert to taking the statistics from class prior, assuming that such situations are rare and indicating a scenario where the local shape formation of an object should take precedence. The formulation of <math alttext="\mathcal{N}_{\text{joint},x,y,c,\mu T}" class="ltx_Math" display="inline" id="S4.SS3.p3.m1"><semantics><msub><mi class="ltx_font_mathcaligraphic">𝒩</mi><mrow><mtext>joint</mtext><mo>,</mo><mi>x</mi><mo>,</mo><mi>y</mi><mo>,</mo><mi>c</mi><mo>,</mo><mrow><mi>μ</mi><mo lspace="0em" rspace="0em">​</mo><mi>T</mi></mrow></mrow></msub><annotation encoding="application/x-tex">\mathcal{N}_{\text{joint},x,y,c,\mu T}</annotation></semantics></math> is also like Eq.&nbsp;(<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S4.E6" title="Equation 6 ‣ 4.2 Exploring Spatial Prior and Categorical Prior ‣ 4 Method ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">6</span></a>).
+As evidenced by both quantitative (Tab. <a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S4.T1" title="Table 1 ‣ 4.3 Joint Prior ‣ 4 Method ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">1</span></a>) and qualitative analyses (Fig.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S4.F7" title="Figure 7 ‣ 4.3 Joint Prior ‣ 4 Method ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">7</span></a>), the joint prior effectively incorporates the strengths of spatial and categorical priors.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<div class="ltx_para" id="S4.SS3.p4">
+<p class="ltx_p"><span class="ltx_text ltx_font_bold">Discussion of Denoising steps <math alttext="\boldsymbol{\mu T}" class="ltx_Math" display="inline" id="S4.SS3.p4.m1"><semantics><mrow><mi>μ</mi><mo lspace="0em" rspace="0em">​</mo><mi>T</mi></mrow><annotation encoding="application/x-tex">\boldsymbol{\mu T}</annotation></semantics></math>.</span>
+Ideally, the coefficient <math alttext="\mu" class="ltx_Math" display="inline" id="S4.SS3.p4.m2"><semantics><mi>μ</mi><annotation encoding="application/x-tex">\mu</annotation></semantics></math> of the denoising timesteps needs to be carefully tuned. A smaller <math alttext="\mu" class="ltx_Math" display="inline" id="S4.SS3.p4.m3"><semantics><mi>μ</mi><annotation encoding="application/x-tex">\mu</annotation></semantics></math> means injecting lower levels of noise into the calculated latent priors, thereby reducing the number of denoising steps required and accelerating the inference process.
+Nevertheless, within the framework of the joint prior, as we treat encoded tokens from varying spatial positions and categories as independent variables and overlook their correlations, a higher number of denoising steps <math alttext="\mu" class="ltx_Math" display="inline" id="S4.SS3.p4.m4"><semantics><mi>μ</mi><annotation encoding="application/x-tex">\mu</annotation></semantics></math> becomes necessary.
+This requirement is due to the need for more self-attention to transition the marginal statistics towards joint modeling progressively.
+On a practical note, employing DDIM can expedite this search problem, significantly narrowing down the search space of <math alttext="\mu" class="ltx_Math" display="inline" id="S4.SS3.p4.m5"><semantics><mi>μ</mi><annotation encoding="application/x-tex">\mu</annotation></semantics></math>-s to a stride of <math alttext="0.05" class="ltx_Math" display="inline" id="S4.SS3.p4.m6"><semantics><mn>0.05</mn><annotation encoding="application/x-tex">0.05</annotation></semantics></math>.
+We provide this study in Fig.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S5.F9" title="Figure 9 ‣ 5.3 Ablation Studies ‣ 5 Experiments ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">9</span></a>.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<figure class="ltx_table" id="S4.T1">
+<figcaption class="ltx_caption ltx_centering"><span class="ltx_tag ltx_tag_table"><span class="ltx_text" style="font-size:90%;">Table 1</span>: </span><span class="ltx_text ltx_font_bold" style="font-size:90%;">Quantitative Comparison of Different Noise Priors.</span></figcaption>
+<div class="ltx_inline-block ltx_align_center ltx_transformed_outer" style="width:390.3pt;height:106.9pt;vertical-align:-106.9pt;"><span class="ltx_transformed_inner" style="transform:translate(-146.2pt,0.0pt) scale(0.57164,0.57164) ;">
+<p class="ltx_p">
+<span class="ltx_inline-block ltx_transformed_outer" style="width:682.7pt;height:163pt;vertical-align:-163.0pt;"><span class="ltx_transformed_inner" style="transform:translate(0.0pt,0.0pt) scale(1,1) ;">
+<span class="ltx_p">
+<span class="ltx_tabular ltx_guessed_headers ltx_align_middle">
+<span class="ltx_tbody">
+<span class="ltx_tr">
+<span class="ltx_td ltx_align_center ltx_th ltx_th_column ltx_border_t">[2pt, solid]
+Method</span>
+<span class="ltx_td ltx_align_left ltx_th ltx_th_column ltx_border_t">Cityscapes <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib7" title="">7</a>]</cite></span>
+<span class="ltx_td ltx_th ltx_th_column ltx_border_t"></span>
+<span class="ltx_td ltx_th ltx_th_column ltx_border_t"></span>
+<span class="ltx_td ltx_align_center ltx_th ltx_th_column ltx_border_t">ADE20K <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib62" title="">62</a>]</cite></span>
+<span class="ltx_td ltx_th ltx_th_column ltx_border_t"></span>
+<span class="ltx_td ltx_th ltx_th_column ltx_border_t"></span>
+<span class="ltx_td ltx_border_t"></span></span>
+<span class="ltx_tr">
+<span class="ltx_td"></span>
+<span class="ltx_td ltx_align_left ltx_th ltx_th_column">mIoU <math alttext="\uparrow" class="ltx_Math" display="inline" id="S4.T1.m1"><semantics><mo stretchy="false">↑</mo><annotation encoding="application/x-tex">\uparrow</annotation></semantics></math></span>
+<span class="ltx_td ltx_align_left ltx_th ltx_th_column">Acc <math alttext="\uparrow" class="ltx_Math" display="inline" id="S4.T1.m2"><semantics><mo stretchy="false">↑</mo><annotation encoding="application/x-tex">\uparrow</annotation></semantics></math></span>
+<span class="ltx_td ltx_align_center ltx_th ltx_th_column">FID <math alttext="\downarrow" class="ltx_Math" display="inline" id="S4.T1.m3"><semantics><mo stretchy="false">↓</mo><annotation encoding="application/x-tex">\downarrow</annotation></semantics></math></span>
+<span class="ltx_td ltx_align_center ltx_th ltx_th_column">mIoU <math alttext="\uparrow" class="ltx_Math" display="inline" id="S4.T1.m4"><semantics><mo stretchy="false">↑</mo><annotation encoding="application/x-tex">\uparrow</annotation></semantics></math></span>
+<span class="ltx_td ltx_align_left ltx_th ltx_th_column">Acc <math alttext="\uparrow" class="ltx_Math" display="inline" id="S4.T1.m5"><semantics><mo stretchy="false">↑</mo><annotation encoding="application/x-tex">\uparrow</annotation></semantics></math></span>
+<span class="ltx_td ltx_align_left ltx_th ltx_th_column">FID <math alttext="\downarrow" class="ltx_Math" display="inline" id="S4.T1.m6"><semantics><mo stretchy="false">↓</mo><annotation encoding="application/x-tex">\downarrow</annotation></semantics></math></span>
+<span class="ltx_td"></span></span>
+<span class="ltx_tr">
+<span class="ltx_td ltx_align_center ltx_border_t">Normal Prior</span>
+<span class="ltx_td ltx_align_left ltx_border_t">65.14<sub class="ltx_sub"><span class="ltx_text ltx_font_italic">(+0.00)</span></sub></span>
+<span class="ltx_td ltx_align_left ltx_border_t">94.14<sub class="ltx_sub"><span class="ltx_text ltx_font_italic">(+0.00)</span></sub></span>
+<span class="ltx_td ltx_align_center ltx_border_t">23.35<sub class="ltx_sub"><span class="ltx_text ltx_font_italic">(+0.00)</span></sub></span>
+<span class="ltx_td ltx_align_center ltx_border_t">20.73<sub class="ltx_sub"><span class="ltx_text ltx_font_italic">(+0.00)</span></sub></span>
+<span class="ltx_td ltx_align_left ltx_border_t">61.14<sub class="ltx_sub"><span class="ltx_text ltx_font_italic">(+0.00)</span></sub></span>
+<span class="ltx_td ltx_align_left ltx_border_t">20.58<sub class="ltx_sub"><span class="ltx_text ltx_font_italic">(+0.00)</span></sub></span>
+<span class="ltx_td ltx_border_t"></span></span>
+<span class="ltx_tr">
+<span class="ltx_td ltx_align_center">Spatial Prior</span>
+<span class="ltx_td ltx_align_left">66.77<sub class="ltx_sub"><span class="ltx_text ltx_font_italic">(+1.63)</span></sub></span>
+<span class="ltx_td ltx_align_left">94.29<sub class="ltx_sub"><span class="ltx_text ltx_font_italic">(+0.15)</span></sub></span>
+<span class="ltx_td ltx_align_center">12.83<sub class="ltx_sub"><span class="ltx_text ltx_font_italic">(-10.52)</span></sub></span>
+<span class="ltx_td ltx_align_center">20.86<sub class="ltx_sub"><span class="ltx_text ltx_font_italic">(+0.13)</span></sub></span>
+<span class="ltx_td ltx_align_left">64.46<sub class="ltx_sub"><span class="ltx_text ltx_font_italic">(+3.32)</span></sub></span>
+<span class="ltx_td ltx_align_left">16.03<sub class="ltx_sub"><span class="ltx_text ltx_font_italic">(-4.55)</span></sub></span>
+<span class="ltx_td"></span></span>
+<span class="ltx_tr">
+<span class="ltx_td ltx_align_center">Categorical Prior</span>
+<span class="ltx_td ltx_align_left">66.86<sub class="ltx_sub"><span class="ltx_text ltx_font_italic">(+1.72)</span></sub></span>
+<span class="ltx_td ltx_align_left">94.54<sub class="ltx_sub"><span class="ltx_text ltx_font_italic">(+0.40)</span></sub></span>
+<span class="ltx_td ltx_align_center">11.63<sub class="ltx_sub"><span class="ltx_text ltx_font_italic">(-11.72)</span></sub></span>
+<span class="ltx_td ltx_align_center">21.86<sub class="ltx_sub"><span class="ltx_text ltx_font_italic">(+1.13)</span></sub></span>
+<span class="ltx_td ltx_align_left">66.63<sub class="ltx_sub"><span class="ltx_text ltx_font_italic">(+5.49)</span></sub></span>
+<span class="ltx_td ltx_align_left">16.56<sub class="ltx_sub"><span class="ltx_text ltx_font_italic">(-4.02)</span></sub></span>
+<span class="ltx_td"></span></span>
+<span class="ltx_tr">
+<span class="ltx_td ltx_align_center">Joint Prior</span>
+<span class="ltx_td ltx_align_left"><span class="ltx_text ltx_font_bold">67.92<sub class="ltx_sub"><span class="ltx_text ltx_font_medium ltx_font_italic">(+2.78)</span></sub></span></span>
+<span class="ltx_td ltx_align_left"><span class="ltx_text ltx_font_bold">94.65<sub class="ltx_sub"><span class="ltx_text ltx_font_medium ltx_font_italic">(+0.51)</span></sub></span></span>
+<span class="ltx_td ltx_align_center"><span class="ltx_text ltx_font_bold">10.53<sub class="ltx_sub"><span class="ltx_text ltx_font_medium ltx_font_italic">(-12.82)</span></sub></span></span>
+<span class="ltx_td ltx_align_center"><span class="ltx_text ltx_font_bold">25.61<sub class="ltx_sub"><span class="ltx_text ltx_font_medium ltx_font_italic">(+4.88)</span></sub></span></span>
+<span class="ltx_td ltx_align_left"><span class="ltx_text ltx_font_bold">71.79<sub class="ltx_sub"><span class="ltx_text ltx_font_medium ltx_font_italic">(+10.65)</span></sub></span></span>
+<span class="ltx_td ltx_align_left"><span class="ltx_text ltx_font_bold">12.66<sub class="ltx_sub"><span class="ltx_text ltx_font_medium ltx_font_italic">(-7.92)</span></sub></span></span>
+<span class="ltx_td"></span></span>
+<span class="ltx_tr">
+<span class="ltx_td ltx_align_center ltx_border_t">[2pt, solid]</span>
+<span class="ltx_td ltx_border_t"></span>
+<span class="ltx_td ltx_border_t"></span>
+<span class="ltx_td ltx_border_t"></span>
+<span class="ltx_td ltx_border_t"></span>
+<span class="ltx_td ltx_border_t"></span>
+<span class="ltx_td ltx_border_t"></span>
+<span class="ltx_td ltx_border_t"></span></span>
+</span>
+</span></span>
+</span></span></p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</span></div>
+</figure><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<figure class="ltx_figure" id="S4.F7"><img alt="Refer to caption" class="ltx_graphics ltx_centering ltx_img_square" height="594" id="S4.F7.g1" src="./SCP-Diff_ Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis_files/x7.png" width="622">
+<figcaption class="ltx_caption ltx_centering"><span class="ltx_tag ltx_tag_figure"><span class="ltx_text" style="font-size:90%;">Figure 7</span>: </span><span class="ltx_text ltx_font_bold" style="font-size:90%;">Qualitative Comparison of Different Noise Priors.<span class="ltx_text ltx_font_medium"> The resolutions for generated results on Cityscapes (top 4 rows) <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib7" title="">7</a>]</cite> and ADE20K (bottom 3 rows) <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib62" title="">62</a>]</cite> are <math alttext="1024\times 512" class="ltx_Math" display="inline" id="S4.F7.m3"><semantics><mrow><mn>1024</mn><mo lspace="0.222em" rspace="0.222em">×</mo><mn>512</mn></mrow><annotation encoding="application/x-tex">1024\times 512</annotation></semantics></math> and <math alttext="512\times 512" class="ltx_Math" display="inline" id="S4.F7.m4"><semantics><mrow><mn>512</mn><mo lspace="0.222em" rspace="0.222em">×</mo><mn>512</mn></mrow><annotation encoding="application/x-tex">512\times 512</annotation></semantics></math>, respectively. Please zoom in for a better view.</span></span></figcaption>
+</figure><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</section>
+</section>
+<section class="ltx_section" id="S5">
+<h2 class="ltx_title ltx_title_section">
+<span class="ltx_tag ltx_tag_section">5 </span>Experiments</h2><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<section class="ltx_subsection" id="S5.SS1">
+<h3 class="ltx_title ltx_title_subsection">
+<span class="ltx_tag ltx_tag_subsection">5.1 </span>Setup</h3><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<div class="ltx_para" id="S5.SS1.p1">
+<p class="ltx_p">We evaluate our proposed noise priors on three challenging datasets: Cityscapes <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib7" title="">7</a>]</cite>, ADE20K <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib62" title="">62</a>]</cite> and COCO-Stuff <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib3" title="">3</a>]</cite>.
+We use (i) the mean intersection-over-union (mIoU) and pixel accuracy (Acc) to evaluate the alignment with the provided label mask (following SPADE <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib30" title="">30</a>]</cite>), (ii) the Fréchet inception distance (FID) score <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib16" title="">16</a>]</cite> to access the quality of generated images, (iii) LPIPS <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib60" title="">60</a>]</cite> and MS-SSIM <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib54" title="">54</a>]</cite> to evaluate the diversity of generated images, and (iv) user study to see the aesthetic appeal of the outcomes.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<div class="ltx_para" id="S5.SS1.p2">
+<p class="ltx_p">We pre-compute the proposed priors on <math alttext="N" class="ltx_Math" display="inline" id="S5.SS1.p2.m1"><semantics><mi>N</mi><annotation encoding="application/x-tex">N</annotation></semantics></math>=10,000 images.
+For Cityscapes and ADE20K datasets, these latent priors are applied to ControlNet<cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib59" title="">59</a>]</cite> finetuned on these two datasets, respectively.
+This finetuning process is conducted using a batch size of 16 on A100 80G GPUs, employing a learning rate of <math alttext="10^{-5}" class="ltx_Math" display="inline" id="S5.SS1.p2.m2"><semantics><msup><mn>10</mn><mrow><mo>−</mo><mn>5</mn></mrow></msup><annotation encoding="application/x-tex">10^{-5}</annotation></semantics></math> across 100,000 steps. The decoder in the original Stable Diffusion <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib34" title="">34</a>]</cite> branch is also unlocked for tuning.
+For the COCO-Stuff dataset, we apply our method to the finetuned FreestyleNet model<cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib56" title="">56</a>]</cite>, which has achieved state-of-the-art performance in the COCO-Stuff semantic image segmentation (SIS) task. We utilize the official checkpoint provided by the authors.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+</section>
+<section class="ltx_subsection" id="S5.SS2">
+<h3 class="ltx_title ltx_title_subsection">
+<span class="ltx_tag ltx_tag_subsection">5.2 </span>Main Results</h3><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<figure class="ltx_table" id="S5.T2">
+<figcaption class="ltx_caption"><span class="ltx_tag ltx_tag_table"><span class="ltx_text" style="font-size:90%;">Table 2</span>: </span><span class="ltx_text" style="font-size:90%;">
+<span class="ltx_text ltx_font_bold">Comparison of Our Method with State-of-the-Art Approaches.</span></span></figcaption>
+<div class="ltx_inline-block ltx_align_center ltx_transformed_outer" style="width:390.3pt;height:490.5pt;vertical-align:-243.0pt;"><span class="ltx_transformed_inner" style="transform:translate(9.0pt,-5.7pt) scale(1.04809343129012,1.04809343129012) ;">
+<table class="ltx_tabular ltx_align_middle">
+<tbody class="ltx_tbody">
+<tr class="ltx_tr">
+<td class="ltx_td ltx_align_center ltx_border_t">[2pt, solid]
+Method</td>
+<td class="ltx_td ltx_align_left ltx_border_t">FID</td>
+<td class="ltx_td ltx_border_t"></td>
+<td class="ltx_td ltx_border_t"></td>
+<td class="ltx_td ltx_border_t"></td>
+</tr>
+<tr class="ltx_tr">
+<td class="ltx_td"></td>
+<td class="ltx_td ltx_align_left">Cityscapes</td>
+<td class="ltx_td ltx_align_left">ADE20K</td>
+<td class="ltx_td ltx_align_center">COCO-Stuff</td>
+<td class="ltx_td"></td>
+</tr>
+<tr class="ltx_tr">
+<td class="ltx_td ltx_align_center ltx_border_t">CRN <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib6" title="">6</a>]</cite>
+</td>
+<td class="ltx_td ltx_align_left ltx_border_t">104.7</td>
+<td class="ltx_td ltx_align_left ltx_border_t">73.3</td>
+<td class="ltx_td ltx_align_center ltx_border_t">70.4</td>
+<td class="ltx_td ltx_border_t"></td>
+</tr>
+<tr class="ltx_tr">
+<td class="ltx_td ltx_align_center">SIMS <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib31" title="">31</a>]</cite>
+</td>
+<td class="ltx_td ltx_align_left">49.7</td>
+<td class="ltx_td ltx_align_left">-</td>
+<td class="ltx_td ltx_align_center">-</td>
+<td class="ltx_td"></td>
+</tr>
+<tr class="ltx_tr">
+<td class="ltx_td ltx_align_center">Pix2pixHD <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib51" title="">51</a>]</cite>
+</td>
+<td class="ltx_td ltx_align_left">95.0</td>
+<td class="ltx_td ltx_align_left">81.8</td>
+<td class="ltx_td ltx_align_center">111.5</td>
+<td class="ltx_td"></td>
+</tr>
+<tr class="ltx_tr">
+<td class="ltx_td ltx_align_center">GauGAN <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib30" title="">30</a>]</cite>
+</td>
+<td class="ltx_td ltx_align_left">71.8</td>
+<td class="ltx_td ltx_align_left">33.9</td>
+<td class="ltx_td ltx_align_center">22.6</td>
+<td class="ltx_td"></td>
+</tr>
+<tr class="ltx_tr">
+<td class="ltx_td ltx_align_center">DPGAN <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib42" title="">42</a>]</cite>
+</td>
+<td class="ltx_td ltx_align_left">53.0</td>
+<td class="ltx_td ltx_align_left">31.7</td>
+<td class="ltx_td ltx_align_center">-</td>
+<td class="ltx_td"></td>
+</tr>
+<tr class="ltx_tr">
+<td class="ltx_td ltx_align_center">DAGAN <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib40" title="">40</a>]</cite>
+</td>
+<td class="ltx_td ltx_align_left">60.3</td>
+<td class="ltx_td ltx_align_left">31.9</td>
+<td class="ltx_td ltx_align_center">-</td>
+<td class="ltx_td"></td>
+</tr>
+<tr class="ltx_tr">
+<td class="ltx_td ltx_align_center">SelectionGAN <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib46" title="">46</a>]</cite>
+</td>
+<td class="ltx_td ltx_align_left">65.2</td>
+<td class="ltx_td ltx_align_left">33.1</td>
+<td class="ltx_td ltx_align_center">-</td>
+<td class="ltx_td"></td>
+</tr>
+<tr class="ltx_tr">
+<td class="ltx_td ltx_align_center">SelectionGAN++ <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib45" title="">45</a>]</cite>
+</td>
+<td class="ltx_td ltx_align_left">63.4</td>
+<td class="ltx_td ltx_align_left">32.2</td>
+<td class="ltx_td ltx_align_center">-</td>
+<td class="ltx_td"></td>
+</tr>
+<tr class="ltx_tr">
+<td class="ltx_td ltx_align_center">LGGAN <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib47" title="">47</a>]</cite>
+</td>
+<td class="ltx_td ltx_align_left">57.7</td>
+<td class="ltx_td ltx_align_left">31.6</td>
+<td class="ltx_td ltx_align_center">-</td>
+<td class="ltx_td"></td>
+</tr>
+<tr class="ltx_tr">
+<td class="ltx_td ltx_align_center">LGGAN++ <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib43" title="">43</a>]</cite>
+</td>
+<td class="ltx_td ltx_align_left">48.1</td>
+<td class="ltx_td ltx_align_left">30.5</td>
+<td class="ltx_td ltx_align_center">-</td>
+<td class="ltx_td"></td>
+</tr>
+<tr class="ltx_tr">
+<td class="ltx_td ltx_align_center">CC-FPSE <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib22" title="">22</a>]</cite>
+</td>
+<td class="ltx_td ltx_align_left">54.3</td>
+<td class="ltx_td ltx_align_left">31.7</td>
+<td class="ltx_td ltx_align_center">19.2</td>
+<td class="ltx_td"></td>
+</tr>
+<tr class="ltx_tr">
+<td class="ltx_td ltx_align_center">INADE <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib38" title="">38</a>]</cite>
+</td>
+<td class="ltx_td ltx_align_left">44.3</td>
+<td class="ltx_td ltx_align_left">35.2</td>
+<td class="ltx_td ltx_align_center">-</td>
+<td class="ltx_td"></td>
+</tr>
+<tr class="ltx_tr">
+<td class="ltx_td ltx_align_center">GroupDNet <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib63" title="">63</a>]</cite>
+</td>
+<td class="ltx_td ltx_align_left">47.3</td>
+<td class="ltx_td ltx_align_left">41.7</td>
+<td class="ltx_td ltx_align_center">-</td>
+<td class="ltx_td"></td>
+</tr>
+<tr class="ltx_tr">
+<td class="ltx_td ltx_align_center">SC-GAN <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib53" title="">53</a>]</cite>
+</td>
+<td class="ltx_td ltx_align_left">-</td>
+<td class="ltx_td ltx_align_left">29.3</td>
+<td class="ltx_td ltx_align_center">18.1</td>
+<td class="ltx_td"></td>
+</tr>
+<tr class="ltx_tr">
+<td class="ltx_td ltx_align_center">OASIS <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib37" title="">37</a>]</cite>
+</td>
+<td class="ltx_td ltx_align_left">47.7</td>
+<td class="ltx_td ltx_align_left">28.3</td>
+<td class="ltx_td ltx_align_center">17.0</td>
+<td class="ltx_td"></td>
+</tr>
+<tr class="ltx_tr">
+<td class="ltx_td ltx_align_center">RESAIL <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib35" title="">35</a>]</cite>
+</td>
+<td class="ltx_td ltx_align_left">45.5</td>
+<td class="ltx_td ltx_align_left">30.2</td>
+<td class="ltx_td ltx_align_center">18.3</td>
+<td class="ltx_td"></td>
+</tr>
+<tr class="ltx_tr">
+<td class="ltx_td ltx_align_center">SAFM <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib26" title="">26</a>]</cite>
+</td>
+<td class="ltx_td ltx_align_left">49.5</td>
+<td class="ltx_td ltx_align_left">32.8</td>
+<td class="ltx_td ltx_align_center">24.6</td>
+<td class="ltx_td"></td>
+</tr>
+<tr class="ltx_tr">
+<td class="ltx_td ltx_align_center">ECGAN <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib41" title="">41</a>]</cite>
+</td>
+<td class="ltx_td ltx_align_left">44.5</td>
+<td class="ltx_td ltx_align_left">25.8</td>
+<td class="ltx_td ltx_align_center">15.7</td>
+<td class="ltx_td"></td>
+</tr>
+<tr class="ltx_tr">
+<td class="ltx_td ltx_align_center ltx_border_t">PITI <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib50" title="">50</a>]</cite>
+</td>
+<td class="ltx_td ltx_align_left ltx_border_t">-</td>
+<td class="ltx_td ltx_align_left ltx_border_t">27.9</td>
+<td class="ltx_td ltx_align_center ltx_border_t">16.1</td>
+<td class="ltx_td ltx_border_t"></td>
+</tr>
+<tr class="ltx_tr">
+<td class="ltx_td ltx_align_center">FreestyleNet <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib56" title="">56</a>]</cite>
+</td>
+<td class="ltx_td ltx_align_left">-</td>
+<td class="ltx_td ltx_align_left">25.0</td>
+<td class="ltx_td ltx_align_center">14.4</td>
+<td class="ltx_td"></td>
+</tr>
+<tr class="ltx_tr">
+<td class="ltx_td ltx_align_center">SDM <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib52" title="">52</a>]</cite>
+</td>
+<td class="ltx_td ltx_align_left">42.1</td>
+<td class="ltx_td ltx_align_left">27.5</td>
+<td class="ltx_td ltx_align_center">15.9</td>
+<td class="ltx_td"></td>
+</tr>
+<tr class="ltx_tr">
+<td class="ltx_td ltx_align_center">ControlNet <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib59" title="">59</a>]</cite>
+</td>
+<td class="ltx_td ltx_align_left">23.4</td>
+<td class="ltx_td ltx_align_left">20.6</td>
+<td class="ltx_td ltx_align_center">28.0</td>
+<td class="ltx_td"></td>
+</tr>
+<tr class="ltx_tr">
+<td class="ltx_td ltx_align_center ltx_border_t">SCP-Diff (Joint prior)</td>
+<td class="ltx_td ltx_align_left ltx_border_t"><span class="ltx_text ltx_font_bold">10.5</span></td>
+<td class="ltx_td ltx_align_left ltx_border_t"><span class="ltx_text ltx_font_bold">12.7</span></td>
+<td class="ltx_td ltx_align_center ltx_border_t"><span class="ltx_text ltx_font_bold">11.3</span></td>
+<td class="ltx_td ltx_border_t"></td>
+</tr>
+<tr class="ltx_tr">
+<td class="ltx_td ltx_align_center ltx_border_t">[2pt, solid]</td>
+<td class="ltx_td ltx_border_t"></td>
+<td class="ltx_td ltx_border_t"></td>
+<td class="ltx_td ltx_border_t"></td>
+<td class="ltx_td ltx_border_t"></td>
+</tr>
+</tbody>
+</table>
+</span></div>
+</figure><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<div class="ltx_para" id="S5.SS2.p1">
+<p class="ltx_p"><span class="ltx_text ltx_font_bold">Comparison of Noise Priors.</span>
+In this section, we quantitatively and qualitatively compare different noise priors we proposed in this paper, including normal prior (which reduces to standard finetuned ControlNet <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib59" title="">59</a>]</cite> inference scheme), spatial prior, categorical prior and joint prior. The results are reported in Tab.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S4.T1" title="Table 1 ‣ 4.3 Joint Prior ‣ 4 Method ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">1</span></a> and Fig.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S4.F7" title="Figure 7 ‣ 4.3 Joint Prior ‣ 4 Method ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">7</span></a>.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<div class="ltx_para" id="S5.SS2.p2">
+<p class="ltx_p">Tab.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S4.T1" title="Table 1 ‣ 4.3 Joint Prior ‣ 4 Method ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">1</span></a> shows that the joint prior outperforms the standard inference prior of a normal distribution used by ControlNet <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib59" title="">59</a>]</cite> in terms of image quality (FID) and consistency with the provided label masks (mIoU and Acc).
+For instance, on the Cityscapes dataset, our approach registers an improvement in mIoU of <span class="ltx_text" style="color:#0000FF;">+2.78</span> and a significant reduction in FID of <span class="ltx_text" style="color:#FF0000;">-12.82</span>.
+Examining the generated images more closely reveals that, while ControlNet tends to produce images with softer edges and fewer blur effects compared to OASIS, it struggles with scene layout organization and often fails to align correctly with the provided label masks, such as incorrectly placing buildings in the sky area.
+Conversely, our proposed joint prior addresses these issues, significantly enhancing photo-realism.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<div class="ltx_para" id="S5.SS2.p3">
+<p class="ltx_p"><span class="ltx_text ltx_font_bold">Comparison with State-of-the-Arts</span>
+Compared to state-of-the-art advancements in semantic image synthesis, our proposed joint prior (or SCP-Diff) maintains a competitive edge.
+As shown in Tab.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S5.T2" title="Table 2 ‣ 5.2 Main Results ‣ 5 Experiments ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">2</span></a>, ControlNet <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib59" title="">59</a>]</cite> (or normal prior), by shifting the focus of generative modeling from pixel space to latent space, already significantly surpasses earlier methods, benefiting from the ability to synthesize high-resolution images.
+Our approach amplifies this advantage by addressing the issue of the inherent gap in the inference prior distribution of diffusion models, thus setting an astonishing low FID score for the Cityscapes <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib7" title="">7</a>]</cite> and ADE20K <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib62" title="">62</a>]</cite> datasets.
+As for the COCO-Stuff dataset, we apply our proposed spatial-categorial joint prior to previous state-of-the-art methods on SIS, FreestyleNet <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib56" title="">56</a>]</cite>, and we also witnessed a performance gain of <span class="ltx_text" style="color:#FF0000;">-3.1</span> in FID.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+</section>
+<section class="ltx_subsection" id="S5.SS3">
+<h3 class="ltx_title ltx_title_subsection">
+<span class="ltx_tag ltx_tag_subsection">5.3 </span>Ablation Studies</h3><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<div class="ltx_para" id="S5.SS3.p1">
+<p class="ltx_p"><span class="ltx_text ltx_font_bold">Study on Denoising Steps</span> <math alttext="\boldsymbol{\mu T}" class="ltx_Math" display="inline" id="S5.SS3.p1.m1"><semantics><mrow><mi>𝝁</mi><mo lspace="0em" rspace="0em">​</mo><mi>𝑻</mi></mrow><annotation encoding="application/x-tex">\boldsymbol{\mu T}</annotation></semantics></math> By applying inference noise priors at <math alttext="\mu T" class="ltx_Math" display="inline" id="S5.SS3.p1.m2"><semantics><mrow><mi>μ</mi><mo lspace="0em" rspace="0em">​</mo><mi>T</mi></mrow><annotation encoding="application/x-tex">\mu T</annotation></semantics></math> where <math alttext="\mu&lt;1" class="ltx_Math" display="inline" id="S5.SS3.p1.m3"><semantics><mrow><mi>μ</mi><mo>&lt;</mo><mn>1</mn></mrow><annotation encoding="application/x-tex">\mu&lt;1</annotation></semantics></math>, we can optimize the traditionally time-consuming sampling method of latent diffusion models. As discussed in Sec.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S4.SS3" title="4.3 Joint Prior ‣ 4 Method ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">4.3</span></a>, we conducted an experiment to see the effect of <math alttext="\mu T" class="ltx_Math" display="inline" id="S5.SS3.p1.m4"><semantics><mrow><mi>μ</mi><mo lspace="0em" rspace="0em">​</mo><mi>T</mi></mrow><annotation encoding="application/x-tex">\mu T</annotation></semantics></math> over the quality of the generated results.
+From Fig.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S5.F9" title="Figure 9 ‣ 5.3 Ablation Studies ‣ 5 Experiments ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">9</span></a>, we can see that the optimal choice of <math alttext="\mu" class="ltx_Math" display="inline" id="S5.SS3.p1.m5"><semantics><mi>μ</mi><annotation encoding="application/x-tex">\mu</annotation></semantics></math> for quality lies in <math alttext="[0.8,0.9]" class="ltx_Math" display="inline" id="S5.SS3.p1.m6"><semantics><mrow><mo stretchy="false">[</mo><mn>0.8</mn><mo>,</mo><mn>0.9</mn><mo stretchy="false">]</mo></mrow><annotation encoding="application/x-tex">[0.8,0.9]</annotation></semantics></math> for both datasets.
+The trend patterns observed in both curves are similar, indicating a level of robustness when applying noise priors.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<div class="ltx_para" id="S5.SS3.p2">
+<p class="ltx_p"><span class="ltx_text ltx_font_bold">Study on Diversity of Generated Results</span> Following OASIS <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib37" title="">37</a>]</cite>, we assess the diversity of the generated images by analyzing the variation within a set of images created from the same label map, referred to as a batch, using MS-SSIM and LPIPS. We produce 20 images per label map, calculate the mean pairwise scores across these images, and then average these scores over the label maps.
+From the results in Tab.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S5.T4" title="Table 4 ‣ 5.3 Ablation Studies ‣ 5 Experiments ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">4</span></a>, we see that our joint prior registers a marginally reduced diversity score compared to ControlNet <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib59" title="">59</a>]</cite>. This outcome is anticipated, considering that introducing priors to the inference process inherently balances diversity against improved quality.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<figure class="ltx_table" id="S5.T4">
+<div class="ltx_flex_figure ltx_flex_table">
+<div class="ltx_flex_cell ltx_flex_size_2">
+<figure class="ltx_figure ltx_figure_panel ltx_minipage ltx_align_center ltx_align_bottom" id="S5.T4.fig1" style="width:173.4pt;">
+<figcaption class="ltx_caption ltx_centering"><span class="ltx_tag ltx_tag_figure"><span class="ltx_text" style="font-size:90%;">Table 3</span>: </span><span class="ltx_text ltx_font_bold" style="font-size:90%;">Diversity of Results.</span></figcaption>
+<div class="ltx_inline-block ltx_align_center ltx_transformed_outer" style="width:368.6pt;height:107.9pt;vertical-align:-51.8pt;"><span class="ltx_transformed_inner" style="transform:translate(-0.1pt,0.0pt) scale(0.999235078613864,0.999235078613864) ;">
+<table class="ltx_tabular ltx_guessed_headers ltx_align_middle">
+<tbody class="ltx_tbody">
+<tr class="ltx_tr">
+<th class="ltx_td ltx_align_center ltx_th ltx_th_column ltx_th_row ltx_border_t">[1.5pt, solid]
+Method</th>
+<th class="ltx_td ltx_align_left ltx_th ltx_th_column ltx_border_t">ADE20K <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib62" title="">62</a>]</cite>
+</th>
+<td class="ltx_td ltx_border_t"></td>
+</tr>
+<tr class="ltx_tr">
+<th class="ltx_td ltx_th ltx_th_row"></th>
+<th class="ltx_td ltx_align_left ltx_th ltx_th_column">LPIPS ↑</th>
+<th class="ltx_td ltx_align_left ltx_th ltx_th_column">MS-SSIM ↓</th>
+</tr>
+<tr class="ltx_tr">
+<th class="ltx_td ltx_align_center ltx_th ltx_th_row ltx_border_t">OASIS <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib37" title="">37</a>]</cite>
+</th>
+<td class="ltx_td ltx_align_left ltx_border_t">0.35</td>
+<td class="ltx_td ltx_align_left ltx_border_t">0.65</td>
+</tr>
+<tr class="ltx_tr">
+<th class="ltx_td ltx_align_center ltx_th ltx_th_row">ControlNet <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib59" title="">59</a>]</cite>
+</th>
+<td class="ltx_td ltx_align_left"><span class="ltx_text ltx_font_bold">0.59</span></td>
+<td class="ltx_td ltx_align_left"><span class="ltx_text ltx_font_bold">0.17</span></td>
+</tr>
+<tr class="ltx_tr">
+<th class="ltx_td ltx_align_center ltx_th ltx_th_row">SCP-Diff</th>
+<td class="ltx_td ltx_align_left"><span class="ltx_text ltx_framed ltx_framed_underline">0.56</span></td>
+<td class="ltx_td ltx_align_left"><span class="ltx_text ltx_framed ltx_framed_underline">0.21</span></td>
+</tr>
+<tr class="ltx_tr">
+<th class="ltx_td ltx_align_center ltx_th ltx_th_row ltx_border_t">[1.5pt, solid]</th>
+<td class="ltx_td ltx_border_t"></td>
+<td class="ltx_td ltx_border_t"></td>
+</tr>
+</tbody>
+</table>
+</span></div>
+</figure><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<div class="ltx_flex_cell ltx_flex_size_2">
+<figure class="ltx_figure ltx_figure_panel ltx_minipage ltx_align_center ltx_align_bottom" id="S5.T4.fig2" style="width:238.5pt;">
+<figcaption class="ltx_caption"><span class="ltx_tag ltx_tag_figure"><span class="ltx_text" style="font-size:90%;">Table 4</span>: </span><span class="ltx_text ltx_font_bold" style="font-size:90%;">Results of User Study.</span></figcaption>
+<div class="ltx_inline-block ltx_transformed_outer" style="width:433.6pt;height:107pt;vertical-align:-50.9pt;"><span class="ltx_transformed_inner" style="transform:translate(34.4pt,-4.5pt) scale(1.18881195527065,1.18881195527065) ;">
+<table class="ltx_tabular ltx_guessed_headers ltx_align_middle">
+<tbody class="ltx_tbody">
+<tr class="ltx_tr">
+<th class="ltx_td ltx_align_center ltx_th ltx_th_column ltx_th_row ltx_border_t">[1.5pt, solid]
+Method</th>
+<th class="ltx_td ltx_align_left ltx_th ltx_th_column ltx_border_t">Result Quality <math alttext="\uparrow" class="ltx_Math" display="inline" id="S5.T4.m1"><semantics><mo stretchy="false">↑</mo><annotation encoding="application/x-tex">\uparrow</annotation></semantics></math>
+</th>
+<th class="ltx_td ltx_align_left ltx_th ltx_th_column ltx_border_t">Condition Fidelity <math alttext="\uparrow" class="ltx_Math" display="inline" id="S5.T4.m2"><semantics><mo stretchy="false">↑</mo><annotation encoding="application/x-tex">\uparrow</annotation></semantics></math>
+</th>
+<td class="ltx_td ltx_border_t"></td>
+</tr>
+<tr class="ltx_tr">
+<th class="ltx_td ltx_align_center ltx_th ltx_th_row ltx_border_t">OASIS <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib37" title="">37</a>]</cite>
+</th>
+<td class="ltx_td ltx_align_left ltx_border_t">1.45 ± 0.48</td>
+<td class="ltx_td ltx_align_left ltx_border_t">1.65 ± 0.59</td>
+<td class="ltx_td ltx_border_t"></td>
+</tr>
+<tr class="ltx_tr">
+<th class="ltx_td ltx_align_center ltx_th ltx_th_row">ControlNet <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib59" title="">59</a>]</cite>
+</th>
+<td class="ltx_td ltx_align_left">1.93 ± 0.46</td>
+<td class="ltx_td ltx_align_left">1.80 ± 0.52</td>
+<td class="ltx_td"></td>
+</tr>
+<tr class="ltx_tr">
+<th class="ltx_td ltx_align_center ltx_th ltx_th_row">SCP-Diff</th>
+<td class="ltx_td ltx_align_left"><span class="ltx_text ltx_font_bold">2.62 ± 0.36</span></td>
+<td class="ltx_td ltx_align_left"><span class="ltx_text ltx_font_bold">2.55 ± 0.43</span></td>
+<td class="ltx_td"></td>
+</tr>
+<tr class="ltx_tr">
+<th class="ltx_td ltx_align_center ltx_th ltx_th_row ltx_border_t">[1.5pt, solid]</th>
+<td class="ltx_td ltx_border_t"></td>
+<td class="ltx_td ltx_border_t"></td>
+<td class="ltx_td ltx_border_t"></td>
+</tr>
+</tbody>
+</table>
+</span></div>
+</figure><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+</div>
+</figure><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<figure class="ltx_figure" id="S5.F9">
+<div class="ltx_flex_figure">
+<div class="ltx_flex_cell ltx_flex_size_2">
+<figure class="ltx_figure ltx_figure_panel ltx_minipage ltx_align_center ltx_align_bottom" id="S5.F9.fig1" style="width:208.1pt;"><img alt="Refer to caption" class="ltx_graphics ltx_centering ltx_img_landscape" height="355" id="S5.F9.g1" src="./SCP-Diff_ Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis_files/x8.png" width="830">
+<figcaption class="ltx_caption ltx_centering"><span class="ltx_tag ltx_tag_figure"><span class="ltx_text" style="font-size:90%;">Figure 8</span>: </span><span class="ltx_text" style="font-size:90%;">Study on the Effects of Denoising Steps <math alttext="\mu T" class="ltx_Math" display="inline" id="S5.F9.m2"><semantics><mrow><mi>μ</mi><mo lspace="0em" rspace="0em">​</mo><mi>T</mi></mrow><annotation encoding="application/x-tex">\mu T</annotation></semantics></math>.</span></figcaption>
+</figure><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<div class="ltx_flex_cell ltx_flex_size_2">
+<figure class="ltx_figure ltx_figure_panel ltx_minipage ltx_align_center ltx_align_bottom" id="S5.F9.fig2" style="width:208.1pt;"><img alt="Refer to caption" class="ltx_graphics ltx_centering ltx_img_square" height="459" id="S5.F9.g2" src="./SCP-Diff_ Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis_files/x9.png" width="540">
+<figcaption class="ltx_caption ltx_centering"><span class="ltx_tag ltx_tag_figure"><span class="ltx_text" style="font-size:90%;">Figure 9</span>: </span><span class="ltx_text" style="font-size:90%;">Ablation Study on Number of Reference Images.</span></figcaption>
+</figure><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+</div>
+</figure><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<div class="ltx_para" id="S5.SS3.p3">
+<p class="ltx_p"><span class="ltx_text ltx_font_bold">Study on Reference Images</span> To study the effect of sample size <math alttext="N" class="ltx_Math" display="inline" id="S5.SS3.p3.m1"><semantics><mi>N</mi><annotation encoding="application/x-tex">N</annotation></semantics></math>, we present an ablation study in Fig&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S5.F9" title="Figure 9 ‣ 5.3 Ablation Studies ‣ 5 Experiments ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">9</span></a>. The figure shows that as the sample size increases, the FID score decreases. Even with a limited number of reference images, the FID score is still significantly lower than that of the original ControlNet.
+Furthermore, to examine if sample diversity helps, we use the CLIP image encoder (ViT-B/32) to encode 10,000 images and conduct furthest point sampling within the feature space. We select 100 images with the greatest distance and use these images to compute the joint prior. The scatter plot in Fig.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S5.F9" title="Figure 9 ‣ 5.3 Ablation Studies ‣ 5 Experiments ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">9</span></a> shows that the diversity of images can be beneficial to the final image quality.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+<div class="ltx_para" id="S5.SS3.p4">
+<p class="ltx_p"><span class="ltx_text ltx_font_bold">User Study</span> Following ControlNet <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib59" title="">59</a>]</cite>, we conduct a user study and invite participants to rank 500 groups of images generated by three methods (see Tab.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S5.T4" title="Table 4 ‣ 5.3 Ablation Studies ‣ 5 Experiments ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">4</span></a>) individually in terms of “the quality of displayed images” and “the fidelity to the given label mask”.
+We employ the Average Human Ranking (AHR) as a metric for user preference, where participants rank each result on a scale from 1 to 3, with 3 being the best.
+According to the average rankings shown in Tab.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S5.T4" title="Table 4 ‣ 5.3 Ablation Studies ‣ 5 Experiments ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">4</span></a>, users significantly favor the outcomes produced by our method over those generated by ControlNet <cite class="ltx_cite ltx_citemacro_cite">[<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#bib.bib59" title="">59</a>]</cite>.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+</section>
+</section>
+<section class="ltx_section" id="S6">
+<h2 class="ltx_title ltx_title_section">
+<span class="ltx_tag ltx_tag_section">6 </span>Conclusion</h2><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<div class="ltx_para" id="S6.p1">
+<p class="ltx_p">In this paper, we have addressed the challenge of the inference distribution discrepancy in finetuned ControlNets for SIS by introducing inference noise priors that effectively bridge this gap
+Our SCP-Diff showcases outstanding performance, setting new benchmarks in SIS on Cityscapes and ADE20K datasets.
+We hope our insights and high-quality generated images will inspire future works in the research community.<span class="ltx_note ltx_role_footnote" id="footnote3"><sup class="ltx_note_mark">3</sup><span class="ltx_note_outer"><span class="ltx_note_content"><sup class="ltx_note_mark">3</sup><span class="ltx_tag ltx_tag_note">3</span>The real images in Fig.&nbsp;<a class="ltx_ref" href="https://arxiv.org/html/2403.09638v3#S0.F1" title="Figure 1 ‣ SCP-Diff: Spatial-Categorical Joint Prior for Diffusion Based Semantic Image Synthesis"><span class="ltx_text ltx_ref_tag">1</span></a> are all in the left.</span></span></span><span class="ltx_note ltx_role_footnote" id="footnote4"><sup class="ltx_note_mark">4</sup><span class="ltx_note_outer"><span class="ltx_note_content"><sup class="ltx_note_mark">4</sup><span class="ltx_tag ltx_tag_note">4</span>This research is supported by Tsinghua University – Mercedes Benz Institute for Sustainable Mobility.</span></span></span></p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+</section>
+<section class="ltx_section" id="Sx1">
+<h2 class="ltx_title ltx_title_section">Acknowledgements</h2><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+<div class="ltx_para" id="Sx1.p1">
+<p class="ltx_p">This research is supported by Tsinghua University – Mercedes Benz Institute for Sustainable Mobility.</p><button class="sr-only button" style="display: none;">Report issue for preceding element</button>
+</div>
+</section>

@@ -1,0 +1,75 @@
+experiment_name: celebamask_sdm
+
+method:
+  name: sdm
+  params:
+    model_channels: 128
+    channel_mult: "1,1,2,2,4,4"
+    attention_resolutions: "32,16,8"
+    num_head_channels: 64
+    num_heads: 4
+    num_res_blocks: 2
+    resblock_updown: true
+    use_scale_shift_norm: true
+    no_instance: true
+    drop_rate: 0.1
+    guidance_scale: 1.5
+    noise_schedule: linear
+    ema_enabled: true
+    ema_decay: 0.9999
+    ema_use_for_infer: true
+
+data:
+  dataset: standard_pairs
+  root_dir: ./datasets/celebAmask
+  image_size: 256
+  num_classes: 16
+  ignore_index: 255
+  batch_size: 4
+  num_workers: 8
+  image_dirname: image
+  mask_dirname: mask-symm
+  augment_enabled: true
+  augment_hflip_prob: 0.5
+  augment_color_jitter: 0.0
+  augment_random_resized_crop: true
+  augment_crop_min_scale: 0.9
+  augment_crop_max_scale: 1.0
+
+train:
+  output_dir: outputs/celebamask/sdm
+  resume_checkpoint_path: outputs/celebamask/sdm/step_00500000.pt
+  mixed_precision: bf16
+  max_steps: 1e6
+  log_every: 50
+  save_every: 1e5
+  learning_rate: 2e-5
+  train_split: train
+  gradient_accumulation_steps: 1
+  max_grad_norm: 1.0
+  lr_scheduler: "constant"
+  lr_warmup_steps: 1000
+  deterministic: false
+  validation_every: 10000
+  validation_split: val
+  validation_seed: 321
+  validation_batch_size: 4
+  validation_num_loss_batches: 8
+  validation_num_samples: 64
+  validation_metrics: [fid, clip_similarity]
+  validation_use_ema: true
+
+infer:
+  checkpoint_path: outputs/celebamask/sdm/latest.pt
+  output_dir: outputs/celebamask/sdm/infer
+  split: val
+  num_samples: 8
+  num_inference_steps: 150
+  sampler: ddim
+  batch_size: 8
+
+eval:
+  metrics: [fid, lpips, clip_similarity]
+  batch_size: 32
+  show_progress: true
+  output_dir: outputs/celebamask/sdm/eval

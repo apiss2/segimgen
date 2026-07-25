@@ -1,0 +1,36 @@
+experiment_name: example_semflow
+
+method:
+  name: semflow
+  params:
+    model_channels: 16
+    vae_pretrained_model_name_or_path: stabilityai/sd-vae-ft-mse
+    freeze_vae: true
+
+data:
+  dataset: standard_pairs
+  root_dir: ./datasets/example
+  image_size: 64
+  num_classes: 4
+  ignore_index: 255
+  batch_size: 2
+  num_workers: 0
+
+train:
+  output_dir: outputs/example/semflow
+  max_steps: 2
+  log_every: 1
+  save_every: 1
+  learning_rate: 0.0001
+  train_split: train
+
+infer:
+  checkpoint_path: outputs/example/semflow/latest.pt
+  output_dir: outputs/example/semflow/infer
+  split: val
+  num_samples: 2
+  num_inference_steps: 8
+
+eval:
+  metrics: [fid, lpips]
+  output_dir: outputs/example/semflow/eval

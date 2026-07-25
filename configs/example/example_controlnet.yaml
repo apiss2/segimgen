@@ -1,0 +1,38 @@
+experiment_name: example_controlnet
+
+method:
+  name: controlnet
+  params:
+    model_channels: 16
+    guidance_scale: 1.5
+    noise_schedule: linear
+    vae_pretrained_model_name_or_path: stabilityai/sd-vae-ft-mse
+    freeze_vae: true
+
+data:
+  dataset: standard_pairs
+  root_dir: ./datasets/example
+  image_size: 64
+  num_classes: 4
+  ignore_index: 255
+  batch_size: 2
+  num_workers: 0
+
+train:
+  output_dir: outputs/example/controlnet
+  max_steps: 2
+  log_every: 1
+  save_every: 1
+  learning_rate: 0.0001
+  train_split: train
+
+infer:
+  checkpoint_path: outputs/example/controlnet/latest.pt
+  output_dir: outputs/example/controlnet/infer
+  split: val
+  num_samples: 2
+  num_inference_steps: 8
+
+eval:
+  metrics: [fid, lpips]
+  output_dir: outputs/example/controlnet/eval

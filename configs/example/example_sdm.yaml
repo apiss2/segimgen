@@ -1,0 +1,37 @@
+experiment_name: example_sdm
+
+method:
+  name: sdm
+  params:
+    model_channels: 16
+    drop_rate: 0.2
+    guidance_scale: 1.5
+    noise_schedule: linear
+
+data:
+  dataset: standard_pairs
+  root_dir: ./datasets/example
+  image_size: 64
+  num_classes: 4
+  ignore_index: 255
+  batch_size: 2
+  num_workers: 0
+
+train:
+  output_dir: outputs/example/sdm
+  max_steps: 2
+  log_every: 1
+  save_every: 1
+  learning_rate: 0.0001
+  train_split: train
+
+infer:
+  checkpoint_path: outputs/example/sdm/latest.pt
+  output_dir: outputs/example/sdm/infer
+  split: val
+  num_samples: 2
+  num_inference_steps: 8
+
+eval:
+  metrics: [fid, lpips]
+  output_dir: outputs/example/sdm/eval
