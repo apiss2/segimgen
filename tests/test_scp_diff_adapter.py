@@ -1,12 +1,30 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
+import pytest
 import torch
 import torch.nn.functional as F
+from diffusers import UNet2DConditionModel
+from pydantic import ValidationError
 
-from usimgen.config.schema import DataConfig, ExperimentConfig, MethodConfig, TrainConfig
+from usimgen.config.schema import (
+    DataConfig,
+    ExperimentConfig,
+    InferConfig,
+    MethodConfig,
+    TrainConfig,
+)
 from usimgen.core.experiment import build_method_adapter
+from usimgen.methods.common.ema import ModuleEMA
+from usimgen.methods.controlnet import adapter as controlnet_adapter
+from usimgen.methods.controlnet.model import MaskOnlyControlNet
 from usimgen.methods.scp_diff import adapter as scp_diff_adapter
+from usimgen.methods.scp_diff.prior import (
+    FORMAT_VERSION,
+    SCPPriorStatistics,
+    save_scp_prior,
+)
 
 
 class _DummyLatentAutoencoder(torch.nn.Module):
@@ -19,81 +37,574 @@ class _DummyLatentAutoencoder(torch.nn.Module):
     ) -> None:
         super().__init__()
         del pretrained_model_name_or_path, subfolder, freeze
-        self._latent_channels = 4
         self.image_channels = image_channels
-        self.scale = torch.nn.Parameter(torch.tensor(1.0), requires_grad=False)
-        self.vae = SimpleNamespace(config=SimpleNamespace(latent_channels=4, scaling_factor=1.0))
-
-    def encode(self, image: torch.Tensor) -> torch.Tensor:
-        down = F.interpolate(image, size=(max(image.shape[2] // 8, 1), max(image.shape[3] // 8, 1)))
-        if down.shape[1] < self._latent_channels:
-            pad = torch.zeros(
-                (
-                    down.shape[0],
-                    self._latent_channels - down.shape[1],
-                    down.shape[2],
-                    down.shape[3],
-                ),
-                device=down.device,
-                dtype=down.dtype,
+        self.vae = SimpleNamespace(
+            config=SimpleNamespace(
+                latent_channels=4,
+                scaling_factor=1.0,
+                block_out_channels=(16, 32, 64, 64),
             )
-            down = torch.cat([down, pad], dim=1)
-        return down[:, : self._latent_channels, :, :]
-
-    def decode(self, latent: torch.Tensor) -> torch.Tensor:
-        up = F.interpolate(latent[:, : self.image_channels, :, :], scale_factor=8, mode="nearest")
-        return up.clamp(-1.0, 1.0)
+        )
 
     @property
     def latent_channels(self) -> int:
-        return self._latent_channels
+        return 4
+
+    def decode(self, latent: torch.Tensor) -> torch.Tensor:
+        return F.interpolate(
+            latent[:, : self.image_channels],
+            scale_factor=8,
+            mode="nearest",
+        )
 
 
-def _build_config(tmp_path: Path) -> ExperimentConfig:
+class _RuntimeModel(torch.nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.controlnet = torch.nn.Identity()
+        self.seen_timesteps: list[int] = []
+
+    def forward(
+        self,
+        latent: torch.Tensor,
+        timesteps: torch.Tensor,
+        semantic_map: torch.Tensor,
+    ) -> torch.Tensor:
+        del semantic_map
+        self.seen_timesteps.append(int(timesteps[0].item()))
+        return torch.zeros_like(latent)
+
+
+class _RuntimeAutoencoder(torch.nn.Module):
+    def decode(self, latent: torch.Tensor) -> torch.Tensor:
+        return latent
+
+
+class _FakeScheduler:
+    def __init__(self, timesteps: list[int]) -> None:
+        self._configured_timesteps = torch.tensor(timesteps, dtype=torch.long)
+        self.timesteps = self._configured_timesteps.clone()
+        self.config = SimpleNamespace(num_train_timesteps=1000)
+        self.add_noise_timestep: int | None = None
+        self.add_noise_x0: torch.Tensor | None = None
+
+    def set_timesteps(self, steps: int) -> None:
+        del steps
+        self.timesteps = self._configured_timesteps.clone()
+
+    def add_noise(
+        self,
+        x0: torch.Tensor,
+        noise: torch.Tensor,
+        timesteps: torch.Tensor,
+    ) -> torch.Tensor:
+        self.add_noise_timestep = int(timesteps[0].item())
+        self.add_noise_x0 = x0.detach().clone()
+        return x0 + noise
+
+    def step(
+        self,
+        noise_pred: torch.Tensor,
+        timestep: torch.Tensor,
+        current: torch.Tensor,
+    ) -> SimpleNamespace:
+        del noise_pred, timestep
+        return SimpleNamespace(prev_sample=current)
+
+
+def _save_tiny_base_unet(root: Path) -> tuple[Path, Path]:
+    torch.manual_seed(0)
+    unet = UNet2DConditionModel(
+        sample_size=8,
+        in_channels=4,
+        out_channels=4,
+        layers_per_block=1,
+        block_out_channels=(16, 32),
+        down_block_types=("CrossAttnDownBlock2D", "DownBlock2D"),
+        up_block_types=("UpBlock2D", "CrossAttnUpBlock2D"),
+        cross_attention_dim=8,
+        attention_head_dim=4,
+        norm_num_groups=4,
+    )
+    unet_path = root / "base_unet"
+    unet.save_pretrained(unet_path, safe_serialization=False)
+    context_path = root / "fixed_context.pt"
+    torch.save({"fixed_context": torch.ones(1, 3, 8)}, context_path)
+    return unet_path, context_path
+
+
+def _method_params(unet_path: Path, context_path: Path) -> dict[str, object]:
+    return {
+        "base_unet_pretrained_model_name_or_path": str(unet_path),
+        "base_unet_fixed_context_source": "artifact",
+        "base_unet_fixed_context_path": str(context_path),
+        "conditioning_scale": 0.75,
+        "noise_schedule": "linear",
+        "freeze_vae": True,
+        "vae_pretrained_model_name_or_path": "dummy/vae",
+    }
+
+
+def _config(
+    tmp_path: Path,
+    *,
+    method_name: str = "scp_diff",
+    prior_type: str = "normal",
+    prior_stats_path: Path | None = None,
+    prior_diffusion_step: int = 999,
+    seed: int = 123,
+    method_params: dict[str, object] | None = None,
+    image_size: int = 64,
+    num_classes: int = 2,
+) -> ExperimentConfig:
+    params = method_params or {
+        "base_unet_pretrained_model_name_or_path": "dummy/unet",
+        "base_unet_fixed_context_source": "none",
+        "conditioning_scale": 1.0,
+        "noise_schedule": "linear",
+        "freeze_vae": True,
+        "vae_pretrained_model_name_or_path": "dummy/vae",
+    }
     return ExperimentConfig(
         experiment_name="test_scp_diff",
-        method=MethodConfig(
-            name="scp_diff",
-            params={
-                "model_channels": 16,
-                "guidance_scale": 1.5,
-                "noise_schedule": "linear",
-                "prior_spatial_scale": 1.0,
-                "prior_class_scale": 1.0,
-            },
-        ),
+        method=MethodConfig(name=method_name, params=params),
         data=DataConfig(
             dataset="standard_pairs",
             root_dir=tmp_path,
-            image_size=64,
-            num_classes=4,
+            image_size=image_size,
+            num_classes=num_classes,
+            ignore_index=255,
             batch_size=1,
             num_workers=0,
         ),
-        train=TrainConfig(max_steps=1, log_every=1, save_every=1, learning_rate=1e-4),
+        train=TrainConfig(train_split="train"),
+        infer=InferConfig(
+            checkpoint_path=tmp_path / "controlnet.pt",
+            use_ema=False,
+            seed=seed,
+            num_inference_steps=4,
+            prior_type=prior_type,
+            prior_stats_path=prior_stats_path,
+            prior_diffusion_step=prior_diffusion_step,
+        ),
     )
 
 
-def test_scp_diff_adapter_train_and_infer_contract(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(scp_diff_adapter, "LatentAutoencoder", _DummyLatentAutoencoder)
+def _statistics(
+    *,
+    spatial_mean: np.ndarray | None = None,
+    spatial_variance: np.ndarray | None = None,
+    category_mean: np.ndarray | None = None,
+    category_variance: np.ndarray | None = None,
+    category_count: np.ndarray | None = None,
+    joint_mean: np.ndarray | None = None,
+    joint_variance: np.ndarray | None = None,
+    joint_count: np.ndarray | None = None,
+    minimum_variance: float = 0.25,
+    minimum_sample_count: int = 2,
+) -> SCPPriorStatistics:
+    spatial_mean = (
+        np.arange(8, dtype=np.float64).reshape(2, 2, 2) if spatial_mean is None else spatial_mean
+    )
+    spatial_variance = (
+        np.full((2, 2, 2), 4.0, dtype=np.float64) if spatial_variance is None else spatial_variance
+    )
+    category_mean = (
+        np.array([[1.0, 10.0], [2.0, 20.0]], dtype=np.float64)
+        if category_mean is None
+        else category_mean
+    )
+    category_variance = (
+        np.array([[1.0, 4.0], [9.0, 16.0]], dtype=np.float64)
+        if category_variance is None
+        else category_variance
+    )
+    category_count = np.array([4, 4], dtype=np.int64) if category_count is None else category_count
+    joint_mean = np.zeros((2, 2, 2, 2), dtype=np.float64) if joint_mean is None else joint_mean
+    joint_variance = (
+        np.zeros((2, 2, 2, 2), dtype=np.float64) if joint_variance is None else joint_variance
+    )
+    joint_count = np.zeros((2, 2, 2), dtype=np.int64) if joint_count is None else joint_count
+    return SCPPriorStatistics(
+        spatial_mean=spatial_mean,
+        spatial_variance=spatial_variance,
+        category_mean=category_mean,
+        category_variance=category_variance,
+        category_count=category_count,
+        joint_mean=joint_mean,
+        joint_variance=joint_variance,
+        joint_count=joint_count,
+        metadata={
+            "minimum_variance": minimum_variance,
+            "minimum_sample_count": minimum_sample_count,
+        },
+    )
 
-    config = _build_config(tmp_path)
-    adapter = build_method_adapter(config)
 
-    batch = {
-        "image": torch.randn(1, 3, 64, 64),
-        "mask_index": torch.zeros(1, 64, 64, dtype=torch.int64),
-        "semantic_map": torch.zeros(1, 4, 64, 64),
+def _sampling_adapter(
+    tmp_path: Path,
+    *,
+    prior_type: str,
+    statistics: SCPPriorStatistics,
+    prior_diffusion_step: int = 999,
+) -> scp_diff_adapter.SCPDiffAdapter:
+    adapter = scp_diff_adapter.SCPDiffAdapter(
+        config=_config(
+            tmp_path,
+            prior_type=prior_type,
+            prior_stats_path=tmp_path / "prior",
+            prior_diffusion_step=prior_diffusion_step,
+        )
+    )
+    adapter.device = torch.device("cpu")
+    adapter.latent_channels = 2
+    adapter.vae_scale_factor = 1
+    adapter.prior_type = prior_type
+    adapter.prior_diffusion_step = prior_diffusion_step
+    adapter.prior_statistics = statistics
+    return adapter
+
+
+def _expected_sample(
+    mean: torch.Tensor,
+    variance: torch.Tensor,
+    *,
+    seed: int,
+    minimum_variance: float = 0.25,
+) -> torch.Tensor:
+    generator = torch.Generator(device="cpu").manual_seed(seed)
+    noise = torch.randn(
+        mean.shape,
+        generator=generator,
+        dtype=mean.dtype,
+    )
+    return mean + variance.clamp_min(minimum_variance).sqrt() * noise
+
+
+def test_scp_diff_loads_controlnet_checkpoint_without_training_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unet_path, context_path = _save_tiny_base_unet(tmp_path)
+    params = _method_params(unet_path, context_path)
+    monkeypatch.setattr(
+        controlnet_adapter,
+        "LatentAutoencoder",
+        _DummyLatentAutoencoder,
+    )
+
+    controlnet = build_method_adapter(
+        _config(
+            tmp_path,
+            method_name="controlnet",
+            method_params=params,
+        )
+    )
+    checkpoint_path = tmp_path / "controlnet.pt"
+    controlnet.global_step = 17
+    controlnet.save_checkpoint(str(checkpoint_path))
+
+    scp_diff = build_method_adapter(
+        _config(
+            tmp_path,
+            method_params=params,
+        )
+    )
+    scp_diff.load_checkpoint(str(checkpoint_path))
+
+    assert isinstance(scp_diff.model, MaskOnlyControlNet)
+    assert not hasattr(scp_diff, "optimizer")
+    assert not hasattr(scp_diff, "optimization")
+    assert not hasattr(scp_diff, "class_prior_embedding")
+    assert scp_diff.global_step == 17
+    for expected, actual in zip(
+        controlnet.model.controlnet.parameters(),
+        scp_diff.model.controlnet.parameters(),
+        strict=True,
+    ):
+        torch.testing.assert_close(actual, expected)
+    with pytest.raises(NotImplementedError, match="推論専用"):
+        scp_diff.train_step({})
+    with pytest.raises(NotImplementedError, match="学習損失"):
+        scp_diff.validation_step({})
+
+
+def test_scp_diff_rejects_non_controlnet_checkpoint(tmp_path: Path) -> None:
+    adapter = scp_diff_adapter.SCPDiffAdapter(config=_config(tmp_path))
+    adapter.checkpoint_metadata = {}
+    checkpoint_path = tmp_path / "scp_diff.pt"
+    torch.save({"method": "scp_diff"}, checkpoint_path)
+
+    with pytest.raises(ValueError, match="method=controlnet"):
+        adapter.load_checkpoint(str(checkpoint_path))
+
+
+def test_normal_uses_same_initial_state_and_all_timesteps_as_controlnet(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controlnet = controlnet_adapter.ControlNetAdapter(
+        config=_config(tmp_path, method_name="controlnet")
+    )
+    scp_diff = scp_diff_adapter.SCPDiffAdapter(config=_config(tmp_path))
+    captured: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
+
+    for name, adapter in (("controlnet", controlnet), ("scp_diff", scp_diff)):
+        scheduler = _FakeScheduler([900, 600, 300, 0])
+        adapter.device = torch.device("cpu")
+        adapter.latent_channels = 2
+        adapter.vae_scale_factor = 1
+        adapter.model = _RuntimeModel()
+        adapter.autoencoder = _RuntimeAutoencoder()
+        adapter.noise_scheduler = scheduler
+        adapter.ddim_scheduler = scheduler
+        adapter.ema = ModuleEMA(decay=0.999, enabled=False)
+        adapter.ema_use_for_infer = False
+        if name == "scp_diff":
+            adapter.prior_type = "normal"
+
+        def _capture_sampling(*, latents, timesteps, _name=name, **kwargs):
+            del kwargs
+            captured[_name] = (latents.detach().clone(), timesteps.detach().clone())
+            return latents
+
+        module = controlnet_adapter if name == "controlnet" else scp_diff_adapter
+        monkeypatch.setattr(module, "run_diffusion_sampling", _capture_sampling)
+        torch.manual_seed(2026)
+        adapter.infer(
+            {
+                "semantic_map": torch.ones(1, 2, 2, 2),
+                "mask_index": torch.zeros(1, 2, 2, dtype=torch.long),
+            }
+        )
+
+    torch.testing.assert_close(captured["scp_diff"][0], captured["controlnet"][0])
+    torch.testing.assert_close(captured["scp_diff"][1], captured["controlnet"][1])
+    assert captured["scp_diff"][1].tolist() == [900, 600, 300, 0]
+
+
+def test_spatial_prior_samples_saved_mean_and_variance(tmp_path: Path) -> None:
+    statistics = _statistics(
+        spatial_variance=np.zeros((2, 2, 2), dtype=np.float64),
+    )
+    adapter = _sampling_adapter(
+        tmp_path,
+        prior_type="spatial",
+        statistics=statistics,
+    )
+    generator = adapter._prior_generator()
+
+    actual = adapter._sample_prior_x0(
+        torch.zeros(1, 4, 4, dtype=torch.long),
+        shape=(1, 2, 2, 2),
+        dtype=torch.float64,
+        generator=generator,
+    )
+    mean = torch.from_numpy(statistics.spatial_mean).unsqueeze(0)
+    variance = torch.from_numpy(statistics.spatial_variance).unsqueeze(0)
+    expected = _expected_sample(mean, variance, seed=123)
+
+    torch.testing.assert_close(actual, expected)
+    assert adapter._prior_generator() is generator
+
+
+def test_categorical_prior_uses_resized_mask_statistics(tmp_path: Path) -> None:
+    statistics = _statistics()
+    adapter = _sampling_adapter(
+        tmp_path,
+        prior_type="categorical",
+        statistics=statistics,
+    )
+    mask_index = torch.tensor(
+        [
+            [
+                [0, 0, 1, 1],
+                [0, 0, 1, 1],
+                [1, 1, 0, 0],
+                [1, 1, 0, 0],
+            ]
+        ],
+        dtype=torch.long,
+    )
+    generator = torch.Generator(device="cpu").manual_seed(12)
+
+    actual = adapter._sample_prior_x0(
+        mask_index,
+        shape=(1, 2, 2, 2),
+        dtype=torch.float64,
+        generator=generator,
+    )
+    resized_mask = torch.tensor([[[0, 1], [1, 0]]])
+    mean = torch.from_numpy(statistics.category_mean)[resized_mask].permute(0, 3, 1, 2)
+    variance = torch.from_numpy(statistics.category_variance)[resized_mask].permute(0, 3, 1, 2)
+    expected = _expected_sample(mean, variance, seed=12)
+
+    torch.testing.assert_close(actual, expected)
+
+
+def test_joint_prior_falls_back_only_when_joint_count_is_insufficient(
+    tmp_path: Path,
+) -> None:
+    joint_mean = np.full((2, 2, 2, 2), 100.0, dtype=np.float64)
+    joint_variance = np.full((2, 2, 2, 2), 25.0, dtype=np.float64)
+    joint_count = np.ones((2, 2, 2), dtype=np.int64)
+    joint_count[0, 0, 0] = 2
+    statistics = _statistics(
+        joint_mean=joint_mean,
+        joint_variance=joint_variance,
+        joint_count=joint_count,
+        minimum_sample_count=2,
+    )
+    adapter = _sampling_adapter(
+        tmp_path,
+        prior_type="spatial_class_joint",
+        statistics=statistics,
+    )
+    mask_index = torch.tensor([[[0, 1], [1, 0]]])
+    generator = torch.Generator(device="cpu").manual_seed(13)
+
+    actual = adapter._sample_prior_x0(
+        mask_index,
+        shape=(1, 2, 2, 2),
+        dtype=torch.float64,
+        generator=generator,
+    )
+    category_mean = torch.from_numpy(statistics.category_mean)[mask_index]
+    category_variance = torch.from_numpy(statistics.category_variance)[mask_index]
+    selected_mean = category_mean.clone()
+    selected_variance = category_variance.clone()
+    selected_mean[0, 0, 0] = torch.tensor([100.0, 100.0])
+    selected_variance[0, 0, 0] = torch.tensor([25.0, 25.0])
+    expected = _expected_sample(
+        selected_mean.permute(0, 3, 1, 2),
+        selected_variance.permute(0, 3, 1, 2),
+        seed=13,
+    )
+
+    torch.testing.assert_close(actual, expected)
+
+
+def test_joint_prior_rejects_invalid_category_fallback(tmp_path: Path) -> None:
+    statistics = _statistics(
+        category_count=np.array([4, 0], dtype=np.int64),
+        joint_count=np.zeros((2, 2, 2), dtype=np.int64),
+    )
+    adapter = _sampling_adapter(
+        tmp_path,
+        prior_type="spatial_class_joint",
+        statistics=statistics,
+    )
+
+    with pytest.raises(ValueError, match="カテゴリ事前統計"):
+        adapter._sample_prior_x0(
+            torch.ones(1, 2, 2, dtype=torch.long),
+            shape=(1, 2, 2, 2),
+            dtype=torch.float32,
+            generator=torch.Generator(device="cpu").manual_seed(1),
+        )
+
+
+def test_non_normal_inference_starts_at_resolved_prior_timestep(
+    tmp_path: Path,
+) -> None:
+    statistics = _statistics()
+    adapter = _sampling_adapter(
+        tmp_path,
+        prior_type="spatial",
+        statistics=statistics,
+        prior_diffusion_step=650,
+    )
+    scheduler = _FakeScheduler([900, 600, 300, 0])
+    model = _RuntimeModel()
+    adapter.model = model
+    adapter.autoencoder = _RuntimeAutoencoder()
+    adapter.noise_scheduler = scheduler
+    adapter.ddim_scheduler = scheduler
+    adapter.ema = ModuleEMA(decay=0.999, enabled=False)
+    adapter.ema_use_for_infer = False
+
+    adapter.infer(
+        {
+            "semantic_map": torch.ones(1, 2, 2, 2),
+        },
+        initial_noise=torch.zeros(1, 2, 2, 2),
+    )
+
+    assert adapter.actual_prior_timestep == 600
+    assert scheduler.add_noise_timestep == 600
+    assert model.seen_timesteps == [600, 300, 0]
+    assert all(timestep <= 650 for timestep in model.seen_timesteps)
+
+
+def _disk_statistics() -> SCPPriorStatistics:
+    joint_count = np.zeros((2, 2, 2), dtype=np.int64)
+    joint_count[:, :, 0] = 1
+    return SCPPriorStatistics(
+        spatial_mean=np.zeros((2, 2, 2), dtype=np.float64),
+        spatial_variance=np.zeros((2, 2, 2), dtype=np.float64),
+        category_mean=np.zeros((2, 2), dtype=np.float64),
+        category_variance=np.zeros((2, 2), dtype=np.float64),
+        category_count=np.array([4, 0], dtype=np.int64),
+        joint_mean=np.zeros((2, 2, 2, 2), dtype=np.float64),
+        joint_variance=np.zeros((2, 2, 2, 2), dtype=np.float64),
+        joint_count=joint_count,
+        metadata={
+            "format_version": FORMAT_VERSION,
+            "dataset": "standard_pairs",
+            "split": "train",
+            "image_count": 1,
+            "vae": {"source": "dummy/vae", "subfolder": None},
+            "vae_scaling_factor": 1.0,
+            "latent_shape": [2, 2, 2],
+            "num_classes": 2,
+            "ignore_index": 255,
+            "minimum_sample_count": 2,
+            "minimum_variance": 0.25,
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("prior_type", "prior_stats_path", "error_type"),
+    [
+        ("spatial", Path("missing"), FileNotFoundError),
+        ("categorical", Path("shape_mismatch"), ValueError),
+    ],
+)
+def test_prior_statistics_file_missing_and_shape_mismatch_raise(
+    tmp_path: Path,
+    prior_type: str,
+    prior_stats_path: Path,
+    error_type: type[Exception],
+) -> None:
+    resolved_path = tmp_path / prior_stats_path
+    if prior_stats_path.name == "shape_mismatch":
+        save_scp_prior(_disk_statistics(), resolved_path)
+    adapter = scp_diff_adapter.SCPDiffAdapter(
+        config=_config(
+            tmp_path,
+            prior_type=prior_type,
+            prior_stats_path=resolved_path,
+            image_size=64,
+        )
+    )
+    adapter.latent_channels = 2
+    adapter.vae_scale_factor = 8
+    adapter.autoencoder = _DummyLatentAutoencoder(pretrained_model_name_or_path="dummy/vae")
+
+    with pytest.raises(error_type):
+        adapter._load_prior_statistics()
+
+
+def test_prior_configuration_rejects_unknown_type_missing_file_and_invalid_step(
+    tmp_path: Path,
+) -> None:
+    common = {
+        "checkpoint_path": tmp_path / "controlnet.pt",
     }
-    batch["semantic_map"][:, 1, :, :] = 1.0
-
-    metrics = adapter.train_step(batch)
-    assert "loss" in metrics
-    assert isinstance(metrics["loss"], float)
-
-    initial_noise = torch.zeros(1, 4, 8, 8)
-    outputs = adapter.infer(batch, initial_noise=initial_noise)
-    assert "generated_image" in outputs
-    generated = outputs["generated_image"]
-    assert generated.shape == (1, 3, 64, 64)
-    assert generated.dtype == torch.float32
+    with pytest.raises(ValidationError, match="prior_type"):
+        InferConfig(**common, prior_type="unknown")
+    with pytest.raises(ValidationError, match="prior_stats_path"):
+        _config(tmp_path, prior_type="spatial")
+    with pytest.raises(ValidationError, match="prior_diffusion_step"):
+        InferConfig(**common, prior_diffusion_step=1000)

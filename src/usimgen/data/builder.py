@@ -14,6 +14,8 @@ def build_dataloader(
     *,
     seed: int | None = None,
     batch_size_override: int | None = None,
+    shuffle_override: bool | None = None,
+    drop_last_override: bool | None = None,
 ) -> DataLoader:
     ensure_builtin_datasets_registered()
     dataset_factory = get_dataset_factory(config.data.dataset)
@@ -36,10 +38,10 @@ def build_dataloader(
     return DataLoader(
         dataset,
         batch_size=batch_size_override or config.data.batch_size,
-        shuffle=split == "train",
+        shuffle=split == "train" if shuffle_override is None else shuffle_override,
         num_workers=config.data.num_workers,
         pin_memory=True,
-        drop_last=split == "train",
+        drop_last=split == "train" if drop_last_override is None else drop_last_override,
         generator=generator,
         worker_init_fn=worker_init_fn,
     )

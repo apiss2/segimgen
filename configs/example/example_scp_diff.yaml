@@ -3,37 +3,41 @@ experiment_name: example_scp_diff
 method:
   name: scp_diff
   params:
-    model_channels: 16
-    guidance_scale: 1.5
+    base_unet_pretrained_model_name_or_path: stable-diffusion-v1-5/stable-diffusion-v1-5
+    base_unet_subfolder: unet
+    base_unet_fixed_context_source: stable_diffusion
     noise_schedule: linear
-    prior_spatial_scale: 1.0
-    prior_class_scale: 1.0
-    vae_pretrained_model_name_or_path: stabilityai/sd-vae-ft-mse
+    conditioning_scale: 1.0
+    vae_pretrained_model_name_or_path: stable-diffusion-v1-5/stable-diffusion-v1-5
+    vae_subfolder: vae
     freeze_vae: true
 
 data:
   dataset: standard_pairs
   root_dir: ./datasets/example
-  image_size: 64
+  image_size: 512
   num_classes: 4
   ignore_index: 255
   batch_size: 2
   num_workers: 0
 
-train:
-  output_dir: outputs/example/scp_diff
-  max_steps: 2
-  log_every: 1
-  save_every: 1
-  learning_rate: 0.0001
-  train_split: train
+scp_prior:
+  output_path: outputs/example/scp_diff/scp_prior
+  split: train
+  minimum_sample_count: 2
+  minimum_variance: 1.0e-6
+  disable_augmentation: true
+  overwrite: false
 
 infer:
-  checkpoint_path: outputs/example/scp_diff/latest.pt
+  checkpoint_path: outputs/example/controlnet/latest.pt
   output_dir: outputs/example/scp_diff/infer
   split: val
   num_samples: 2
   num_inference_steps: 8
+  prior_type: spatial_class_joint
+  prior_stats_path: outputs/example/scp_diff/scp_prior
+  prior_diffusion_step: 500
 
 eval:
   metrics: [fid, lpips]

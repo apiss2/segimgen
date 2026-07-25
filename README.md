@@ -11,6 +11,10 @@
 - SemFlow
 - SymmFlow
 
+SCP-Diffは学習済みControlNetへ事前計算済みの潜在事前分布を適用する推論専用手法です。
+SCP-Diff固有のモデル、学習パラメーター、損失はなく、SCP-Diffとして再学習は行いません。
+`usimgen-train`へSCP-Diff設定を渡すと、データ読込やモデル構築の前にエラーになります。
+
 ## セットアップ
 
 ### 前提
@@ -49,6 +53,11 @@ uv run usimgen-train --config configs/experiments/example_sdm.yaml
 ```bash
 uv run usimgen-infer --config configs/experiments/example_sdm.yaml
 ```
+
+SCP-Diffでは`infer.checkpoint_path`へ学習済みControlNetのチェックポイントを指定します。
+`prior_type`が`spatial`、`categorical`、`spatial_class_joint`の場合は、
+`usimgen-prepare-scp-prior`で作成した統計を`infer.prior_stats_path`へ指定してください。
+`normal`は通常のControlNet推論と同じ標準正規分布を使用し、統計ファイルを必要としません。
 
 ### 4) 評価（FID / LPIPS）
 

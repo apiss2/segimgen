@@ -76,11 +76,21 @@ class InferConfig(BaseModel):
     split: str = "val"
     num_samples: int = 8
     batch_size: int = 1
-    prior_type: Literal["normal", "spatial", "class", "spatial_class_joint"] | None = None
+    prior_type: Literal["normal", "spatial", "categorical", "spatial_class_joint"] = "normal"
     prior_stats_path: Path | None = None
-    prior_diffusion_step: int = 999
-    prior_spatial_scale: float = 1.0
-    prior_class_scale: float = 1.0
+    prior_diffusion_step: int = Field(default=999, ge=0, le=999)
+
+
+class SCPPriorPreparationConfig(BaseModel):
+    output_path: Path
+    split: str | None = None
+    minimum_sample_count: int = Field(default=1, ge=1)
+    minimum_variance: float = Field(default=1e-6, ge=0.0)
+    batch_size: int | None = Field(default=None, ge=1)
+    disable_augmentation: bool = True
+    overwrite: bool = False
+    vae_pretrained_model_name_or_path: str | None = None
+    vae_subfolder: str | None = None
 
 
 class MethodConfig(BaseModel):
@@ -150,3 +160,12 @@ class ExperimentConfig(BaseModel):
     train: TrainConfig = Field(default_factory=TrainConfig)
     infer: InferConfig | None = None
     eval: EvalConfig = Field(default_factory=EvalConfig)
+    scp_prior: SCPPriorPreparationConfig | None = None
+
+    @model_validator(mode="after")
+    def validate_scp_diff_infer(self) -> "ExperimentConfig":
+        if self.method.name != "scp_diff" or self.infer is None:
+            return self
+        if self.infer.prior_type != "normal" and self.infer.prior_stats_path is None:
+            raise ValueError("SCP-Diffではnormal以外のprior_typeにprior_stats_pathが必要です")
+        return self

@@ -146,15 +146,7 @@ class ControlNetAdapter(MethodAdapter):
             prediction_type="epsilon",
             clip_sample=False,
         )
-        trainable_params = [
-            parameter for parameter in self.model.controlnet.parameters() if parameter.requires_grad
-        ]
-        self.optimizer = torch.optim.AdamW(trainable_params, lr=self.config.train.learning_rate)
-        self.optimization = TrainOptimizationController(
-            model=self.model.controlnet,
-            optimizer=self.optimizer,
-            train_config=self.config.train,
-        )
+        self._build_training_state()
         self.checkpoint_metadata = {
             "base_unet": self.model.base_unet_metadata,
             "vae": {
@@ -172,6 +164,17 @@ class ControlNetAdapter(MethodAdapter):
                 "noise_schedule": noise_schedule,
             },
         }
+
+    def _build_training_state(self) -> None:
+        trainable_params = [
+            parameter for parameter in self.model.controlnet.parameters() if parameter.requires_grad
+        ]
+        self.optimizer = torch.optim.AdamW(trainable_params, lr=self.config.train.learning_rate)
+        self.optimization = TrainOptimizationController(
+            model=self.model.controlnet,
+            optimizer=self.optimizer,
+            train_config=self.config.train,
+        )
 
     def _validate_method_params(self) -> None:
         params = self.config.method.params

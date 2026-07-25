@@ -35,6 +35,11 @@ def _seed_inference(seed: int | None) -> None:
 def run_infer(config: ExperimentConfig) -> int:
     if config.infer is None:
         raise ValueError("infer config is required for inference")
+    if config.method.name == "scp_diff" and not config.infer.checkpoint_path.is_file():
+        raise FileNotFoundError(
+            "SCP-Diffには学習済みControlNetチェックポイントが必要です: "
+            f"{config.infer.checkpoint_path}"
+        )
 
     _seed_inference(config.infer.seed)
     dataloader = build_dataloader(

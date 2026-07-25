@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from usimgen.config.schema import DataConfig, ExperimentConfig, MethodConfig, TrainConfig
 from usimgen.runners import train as train_runner
 
@@ -70,6 +72,21 @@ def test_run_train_reiterates_dataloader_until_max_steps(tmp_path: Path, monkeyp
 
     assert len(adapter.seen) == 5
     assert adapter.seen == [1, 2, 1, 2, 1]
+
+
+def test_run_train_rejects_scp_diff_before_data_or_model_build(tmp_path: Path, monkeypatch) -> None:
+    config = _build_config(tmp_path, max_steps=1)
+    config.method = MethodConfig(name="scp_diff", params={})
+
+    def _unexpected_call(*args, **kwargs):
+        del args, kwargs
+        raise AssertionError("SCP-Diffの拒否前にデータまたはモデルを構築しました")
+
+    monkeypatch.setattr(train_runner, "build_dataloader", _unexpected_call)
+    monkeypatch.setattr(train_runner, "build_method_adapter", _unexpected_call)
+
+    with pytest.raises(NotImplementedError, match="SCP-Diffは学習非対応"):
+        train_runner.run_train(config)
 
 
 def test_run_train_triggers_preview_on_save_every(tmp_path: Path, monkeypatch) -> None:
