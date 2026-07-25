@@ -3,16 +3,19 @@ experiment_name: example_controlnet
 method:
   name: controlnet
   params:
-    model_channels: 16
-    guidance_scale: 1.5
+    base_unet_pretrained_model_name_or_path: stable-diffusion-v1-5/stable-diffusion-v1-5
+    base_unet_subfolder: unet
+    base_unet_fixed_context_source: stable_diffusion
     noise_schedule: linear
-    vae_pretrained_model_name_or_path: stabilityai/sd-vae-ft-mse
+    conditioning_scale: 1.0
+    vae_pretrained_model_name_or_path: stable-diffusion-v1-5/stable-diffusion-v1-5
+    vae_subfolder: vae
     freeze_vae: true
 
 data:
   dataset: standard_pairs
   root_dir: ./datasets/example
-  image_size: 64
+  image_size: 512
   num_classes: 4
   ignore_index: 255
   batch_size: 2

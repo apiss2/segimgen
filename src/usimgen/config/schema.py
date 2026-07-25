@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class DataConfig(BaseModel):
@@ -94,6 +94,43 @@ class MethodConfig(BaseModel):
         "symmflow_lite",
     ] = "sdm"
     params: dict[str, int | float | str | bool] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_controlnet_params(self) -> "MethodConfig":
+        if self.name != "controlnet":
+            return self
+
+        source = self.params.get("base_unet_pretrained_model_name_or_path")
+        if not isinstance(source, str) or not source.strip():
+            raise ValueError(
+                "ControlNetにはbase_unet_pretrained_model_name_or_pathの指定が必要です"
+            )
+
+        if "guidance_scale" in self.params:
+            raise ValueError(
+                "ControlNet基準実装ではguidance_scaleを使用できません。"
+                "conditioning_scaleを指定してください"
+            )
+        if "model_channels" in self.params:
+            raise ValueError(
+                "ControlNetのモデル構成は事前学習済み基底UNetから取得するため"
+                "model_channelsを指定できません"
+            )
+        if "freeze_vae" in self.params and self.params["freeze_vae"] is not True:
+            raise ValueError("ControlNet基準実装ではfreeze_vae: falseを指定できません")
+
+        context_source = self.params.get("base_unet_fixed_context_source")
+        allowed_context_sources = {"stable_diffusion", "artifact", "none"}
+        if context_source not in allowed_context_sources:
+            raise ValueError(
+                "ControlNetにはbase_unet_fixed_context_sourceとして"
+                "stable_diffusion、artifact、noneのいずれかを指定してください"
+            )
+        if context_source == "artifact":
+            context_path = self.params.get("base_unet_fixed_context_path")
+            if not isinstance(context_path, str) or not context_path.strip():
+                raise ValueError("artifact方式ではbase_unet_fixed_context_pathの指定が必要です")
+        return self
 
 
 class EvalConfig(BaseModel):
