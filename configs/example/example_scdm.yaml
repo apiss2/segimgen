@@ -2,15 +2,14 @@ experiment_name: example_scdm
 
 method:
   name: scdm
-  params:
-    model_channels: 16
-    drop_rate: 0.2
-    guidance_scale: 1.5
-    noise_schedule: linear
-    cond_diffuse: true
-    cond_opt: discrete_zero_classwise
-    psiphi_path: ./datasets/example/psiphi.npy
-    dataset_mode: ade20k
+  model_channels: 16
+  drop_rate: 0.2
+  guidance_scale: 1.5
+  noise_schedule: linear
+  cond_diffuse: true
+  cond_opt: discrete_zero_classwise
+  psiphi_path: ./datasets/example/psiphi.npy
+  dataset_mode: ade20k
 
 data:
   dataset: standard_pairs
@@ -33,6 +32,7 @@ infer:
   checkpoint_path: outputs/example/scdm/latest.pt
   output_dir: outputs/example/scdm/infer
   split: val
+  seed: 42
   num_samples: 2
   num_inference_steps: 8
 

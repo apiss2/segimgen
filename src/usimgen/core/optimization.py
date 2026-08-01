@@ -1,3 +1,5 @@
+"""学習時の最適化更新と進捗状態を管理する。"""
+
 import math
 from typing import Any
 
@@ -235,20 +237,33 @@ class TrainOptimizationController:
                 "チェックポイントと現在のlr_schedulerが一致しません: "
                 f"checkpoint={state['lr_scheduler_type']}, current={self.lr_scheduler_type}"
             )
-        saved_settings = (
+        saved_common_settings = (
             int(state["lr_warmup_steps"]),
-            int(state["max_steps"]),
-            float(state["learning_rate"]),
             state["max_grad_norm"],
         )
-        current_settings = (
+        current_common_settings = (
             self.lr_warmup_steps,
-            self.max_steps,
-            self.learning_rate,
             self.max_grad_norm,
         )
-        if saved_settings != current_settings:
+        if saved_common_settings != current_common_settings:
             raise ValueError("チェックポイントと現在の最適化設定が一致しません")
+        if self.lr_scheduler_type != "constant":
+            saved_scheduler_settings = (
+                int(state["max_steps"]),
+                float(state["learning_rate"]),
+            )
+            current_scheduler_settings = (
+                self.max_steps,
+                self.learning_rate,
+            )
+            if saved_scheduler_settings != current_scheduler_settings:
+                raise ValueError("チェックポイントと現在の最適化設定が一致しません")
+        if optimizer_step > self.max_steps:
+            raise ValueError(
+                "現在のtrain.max_stepsはチェックポイントのoptimizer_step以上で"
+                "ある必要があります: "
+                f"optimizer_step={optimizer_step}, max_steps={self.max_steps}"
+            )
         if micro_step % self.gradient_accumulation_steps != 0:
             raise ValueError("未完了の勾配累積を含むチェックポイントは再開できません")
         self._micro_step = int(micro_step)
@@ -264,6 +279,11 @@ class TrainOptimizationController:
             if scheduler_state is None:
                 raise ValueError("Scheduler state is required when scheduler is enabled")
             self.scheduler.load_state_dict(scheduler_state)
+        if self.lr_scheduler_type == "constant":
+            for parameter_group in self.optimizer.param_groups:
+                parameter_group["lr"] = self.learning_rate
+                if "initial_lr" in parameter_group:
+                    parameter_group["initial_lr"] = self.learning_rate
 
     def load_precision_state_dict(self, state: dict[str, Any]) -> None:
         required = {"mixed_precision", "grad_scaler", "execution_generator_state"}

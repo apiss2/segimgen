@@ -8,6 +8,7 @@ dependencies = [
   "accelerate>=1.10.1",
   "diffusers>=0.35.1",
   "lpips>=0.1.4",
+  "nibabel>=5.3.2",
   "numpy>=2.3.2",
   "omegaconf>=2.3.0",
   "pillow>=11.3.0",
@@ -47,6 +48,7 @@ dev = [
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+exclude = ["ref"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]

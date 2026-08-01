@@ -1,0 +1,37 @@
+experiment_name: example_symmflow_lite
+
+method:
+  name: symmflow_lite
+  vae_pretrained_model_name_or_path: stabilityai/sd-vae-ft-mse
+  freeze_vae: true
+  beta: 15.0
+  image_weight: 0.9
+
+data:
+  dataset: standard_pairs
+  root_dir: ./datasets/example
+  image_size: 64
+  num_classes: 4
+  ignore_index: 255
+  batch_size: 2
+  num_workers: 0
+
+train:
+  output_dir: outputs/example/symmflow_lite
+  max_steps: 2
+  log_every: 1
+  save_every: 1
+  learning_rate: 0.0001
+  train_split: train
+
+infer:
+  checkpoint_path: outputs/example/symmflow_lite/latest.pt
+  output_dir: outputs/example/symmflow_lite/infer
+  split: val
+  seed: 42
+  num_samples: 2
+  num_inference_steps: 8
+
+eval:
+  metrics: [fid, lpips]
+  output_dir: outputs/example/symmflow_lite/eval

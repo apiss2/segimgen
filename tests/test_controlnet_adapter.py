@@ -9,12 +9,13 @@ from pydantic import ValidationError
 
 from tests.execution_helpers import build_cpu_execution_context
 from usimgen.config.schema import (
+    ControlNetMethodConfig,
     DataConfig,
     ExperimentConfig,
     InferConfig,
-    MethodConfig,
     TrainConfig,
 )
+from usimgen.core.checkpoint import _model_config_hash
 from usimgen.core.experiment import build_method_adapter
 from usimgen.methods.controlnet import adapter as controlnet_adapter
 from usimgen.methods.controlnet import model as controlnet_model
@@ -83,6 +84,10 @@ class _DummyLatentAutoencoder(torch.nn.Module):
     @property
     def latent_channels(self) -> int:
         return self._latent_channels
+
+    @property
+    def spatial_scale_factor(self) -> int:
+        return 8
 
 
 def _save_tiny_base_unet(
@@ -155,20 +160,18 @@ def _build_config(
     context_path: Path,
     *,
     ema_enabled: bool = False,
+    conditioning_scale: float = 0.75,
 ) -> ExperimentConfig:
     return ExperimentConfig(
         experiment_name="test_controlnet",
-        method=MethodConfig(
-            name="controlnet",
-            params={
-                "base_unet_pretrained_model_name_or_path": str(unet_path),
-                "base_unet_fixed_context_source": "artifact",
-                "base_unet_fixed_context_path": str(context_path),
-                "conditioning_scale": 0.75,
-                "noise_schedule": "linear",
-                "freeze_vae": True,
-                "ema_enabled": ema_enabled,
-            },
+        method=ControlNetMethodConfig(
+            base_unet_pretrained_model_name_or_path=str(unet_path),
+            base_unet_fixed_context_source="artifact",
+            base_unet_fixed_context_path=context_path,
+            conditioning_scale=conditioning_scale,
+            noise_schedule="linear",
+            freeze_vae=True,
+            ema_enabled=ema_enabled,
         ),
         data=DataConfig(
             dataset="standard_pairs",
@@ -196,14 +199,29 @@ def _build_adapter(
     monkeypatch: pytest.MonkeyPatch,
     *,
     ema_enabled: bool = False,
+    conditioning_scale: float = 0.75,
 ) -> controlnet_adapter.ControlNetAdapter:
     unet_path, context_path, _ = _save_tiny_base_unet(tmp_path)
-    monkeypatch.setattr(controlnet_adapter, "LatentAutoencoder", _DummyLatentAutoencoder)
+
+    def _build_autoencoder(*, context, source, subfolder, freeze, image_channels):
+        return _DummyLatentAutoencoder(
+            pretrained_model_name_or_path=source,
+            subfolder=subfolder,
+            freeze=freeze,
+            image_channels=image_channels,
+        ).to(context.device)
+
+    monkeypatch.setattr(
+        controlnet_adapter,
+        "build_latent_autoencoder",
+        _build_autoencoder,
+    )
     config = _build_config(
         tmp_path,
         unet_path,
         context_path,
         ema_enabled=ema_enabled,
+        conditioning_scale=conditioning_scale,
     )
     return build_method_adapter(config, build_cpu_execution_context())
 
@@ -564,7 +582,7 @@ def test_controlnet_checkpoint_contains_only_controlnet_and_validates_metadata(
     adapter = _build_adapter(tmp_path / "first", monkeypatch, ema_enabled=True)
     checkpoint_path = tmp_path / "controlnet.pt"
     optimization_state = adapter.optimization.state_dict()
-    optimization_state.update(micro_step=7, optimizer_step=7, samples_seen=7)
+    optimization_state.update(micro_step=1, optimizer_step=1, samples_seen=1)
     adapter.optimization.load_state_dict(optimization_state)
     adapter.save_checkpoint(str(checkpoint_path))
 
@@ -583,11 +601,12 @@ def test_controlnet_checkpoint_contains_only_controlnet_and_validates_metadata(
     assert all(
         not key.startswith("base_unet.") for key in checkpoint["model_modules"]["controlnet"]
     )
-    assert checkpoint["micro_step"] == 7
-    assert checkpoint["optimizer_step"] == 7
-    assert checkpoint["samples_seen"] == 7
+    assert checkpoint["micro_step"] == 1
+    assert checkpoint["optimizer_step"] == 1
+    assert checkpoint["samples_seen"] == 1
     metadata = checkpoint["method_extra_state"]["controlnet_metadata"]
     assert metadata["base_unet"]["source"] == str((tmp_path / "first" / "base_unet").resolve())
+    assert "conditioning_scale" not in metadata["settings"]
 
     matching_adapter = build_method_adapter(
         adapter.config,
@@ -614,30 +633,50 @@ def test_controlnet_checkpoint_contains_only_controlnet_and_validates_metadata(
         mismatched_adapter.load_checkpoint(str(checkpoint_path), load_training_state=False)
 
 
+def test_controlnet_checkpoint_allows_different_conditioning_scale(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter = _build_adapter(
+        tmp_path,
+        monkeypatch,
+        conditioning_scale=0.75,
+    )
+    checkpoint_path = tmp_path / "controlnet.pt"
+    adapter.save_checkpoint(str(checkpoint_path))
+    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+    checkpoint["model_config"]["method_params"]["conditioning_scale"] = 0.75
+    checkpoint["model_config_hash"] = _model_config_hash(checkpoint["model_config"])
+    checkpoint["method_extra_state"]["controlnet_metadata"]["settings"]["conditioning_scale"] = 0.75
+    torch.save(checkpoint, checkpoint_path)
+    changed_config = adapter.config.model_copy(
+        update={"method": adapter.config.method.model_copy(update={"conditioning_scale": 1.25})}
+    )
+    restored = build_method_adapter(
+        changed_config,
+        build_cpu_execution_context(),
+    )
+
+    restored.load_checkpoint(str(checkpoint_path), load_training_state=False)
+
+    assert restored.model.conditioning_scale == 1.25
+
+
 def test_controlnet_rejects_missing_base_unet_source() -> None:
     with pytest.raises(ValidationError, match="base_unet_pretrained_model_name_or_path"):
-        MethodConfig(
-            name="controlnet",
-            params={"base_unet_fixed_context_source": "artifact"},
-        )
+        ControlNetMethodConfig(base_unet_fixed_context_source="artifact")
 
 
 def test_controlnet_rejects_trainable_vae_and_guidance_scale(tmp_path: Path) -> None:
-    common_params = {
+    common_fields = {
         "base_unet_pretrained_model_name_or_path": str(tmp_path / "unet"),
         "base_unet_fixed_context_source": "artifact",
-        "base_unet_fixed_context_path": str(tmp_path / "context.pt"),
+        "base_unet_fixed_context_path": tmp_path / "context.pt",
     }
     with pytest.raises(ValidationError, match="freeze_vae"):
-        MethodConfig(
-            name="controlnet",
-            params={**common_params, "freeze_vae": False},
-        )
+        ControlNetMethodConfig(**common_fields, freeze_vae=False)
     with pytest.raises(ValidationError, match="guidance_scale"):
-        MethodConfig(
-            name="controlnet",
-            params={**common_params, "guidance_scale": 1.5},
-        )
+        ControlNetMethodConfig(**common_fields, guidance_scale=1.5)
 
 
 @pytest.mark.parametrize(

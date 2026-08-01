@@ -2,6 +2,7 @@ import torch
 from diffusers import AutoencoderKL
 from torch import nn
 
+from usimgen.core.execution import ExecutionContext
 from usimgen.utils.image_channels import convert_tensor_image_channels, validate_image_channels
 
 
@@ -68,3 +69,27 @@ class LatentAutoencoder(nn.Module):
     @property
     def latent_channels(self) -> int:
         return self._latent_channels
+
+    @property
+    def spatial_scale_factor(self) -> int:
+        block_out_channels = getattr(self.vae.config, "block_out_channels", None)
+        if not isinstance(block_out_channels, list | tuple) or not block_out_channels:
+            raise ValueError("VAE configから空間縮小率を取得できません")
+        return 2 ** (len(block_out_channels) - 1)
+
+
+def build_latent_autoencoder(
+    *,
+    context: ExecutionContext,
+    source: str,
+    subfolder: str | None = None,
+    freeze: bool = True,
+    image_channels: int = 3,
+) -> LatentAutoencoder:
+    """共通設定からVAEを構築し、実行環境のデバイスへ配置する。"""
+    return LatentAutoencoder(
+        pretrained_model_name_or_path=source,
+        subfolder=subfolder,
+        freeze=freeze,
+        image_channels=image_channels,
+    ).to(context.device)

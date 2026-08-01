@@ -1,3 +1,5 @@
+"""学習・推論チェックポイントを共通形式で保存、復元する。"""
+
 import hashlib
 import json
 import os
@@ -14,6 +16,12 @@ from torch import nn
 from usimgen.config.schema import ExperimentConfig
 
 CHECKPOINT_FORMAT_VERSION = 1
+_NON_MODEL_METHOD_SETTINGS = {
+    "drop_rate",
+    "guidance_scale",
+    "conditioning_scale",
+    "ema_use_for_infer",
+}
 
 _INFERENCE_REQUIRED_KEYS = {
     "format_version",
@@ -72,15 +80,24 @@ def build_model_config(
     *,
     method_name: str | None = None,
 ) -> dict[str, Any]:
-    params = config.method.params
+    method_settings = config.method.model_dump(
+        mode="json",
+        exclude={
+            "name",
+            "prior_type",
+            "prior_stats_path",
+            "prior_diffusion_step",
+            *_NON_MODEL_METHOD_SETTINGS,
+        },
+    )
     vae_identifier = {
-        key: params[key]
-        for key in sorted(params)
+        key: method_settings[key]
+        for key in sorted(method_settings)
         if "vae" in key.lower() or "pretrained_model_name_or_path" in key or "fixed_context" in key
     }
     return {
         "method_name": method_name or config.method.name,
-        "method_params": dict(sorted(params.items())),
+        "method_params": dict(sorted(method_settings.items())),
         "image_size": config.data.image_size,
         "num_classes": config.data.num_classes,
         "image_channels": config.data.image_channels,
@@ -96,6 +113,20 @@ def _model_config_hash(model_config: Mapping[str, Any]) -> str:
         separators=(",", ":"),
     )
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def _model_config_for_compatibility(
+    model_config: Mapping[str, Any],
+) -> dict[str, Any]:
+    normalized = dict(model_config)
+    method_params = normalized.get("method_params")
+    if isinstance(method_params, Mapping):
+        normalized["method_params"] = {
+            key: value
+            for key, value in method_params.items()
+            if key not in _NON_MODEL_METHOD_SETTINGS
+        }
+    return normalized
 
 
 def _python_random_state_to_safe(state: tuple[Any, ...]) -> list[Any]:
@@ -267,13 +298,17 @@ class CheckpointManager:
                 f"checkpoint={checkpoint['method_name']}, current={expected_method}"
             )
         expected_model_config = self.provider.checkpoint_model_config()
-        expected_hash = _model_config_hash(expected_model_config)
-        if checkpoint["model_config"] != expected_model_config:
+        saved_model_config = checkpoint["model_config"]
+        if not isinstance(saved_model_config, Mapping):
+            raise ValueError("model_configは辞書である必要があります")
+        if _model_config_for_compatibility(saved_model_config) != _model_config_for_compatibility(
+            expected_model_config
+        ):
             raise ValueError(
                 "チェックポイントのモデル構成、クラス数、画像チャンネル数、"
                 "またはVAE識別情報が現在の構成と一致しません"
             )
-        if checkpoint["model_config_hash"] != expected_hash:
+        if checkpoint["model_config_hash"] != _model_config_hash(saved_model_config):
             raise ValueError("チェックポイントのモデル構成ハッシュが一致しません")
         if not isinstance(checkpoint["model_modules"], dict):
             raise ValueError("model_modulesは辞書である必要があります")

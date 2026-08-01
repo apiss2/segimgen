@@ -2,22 +2,20 @@ experiment_name: celebamask_sdm
 
 method:
   name: sdm
-  params:
-    model_channels: 128
-    channel_mult: "1,1,2,2,4,4"
-    attention_resolutions: "32,16,8"
-    num_head_channels: 64
-    num_heads: 4
-    num_res_blocks: 2
-    resblock_updown: true
-    use_scale_shift_norm: true
-    no_instance: true
-    drop_rate: 0.0
-    guidance_scale: 1.5
-    noise_schedule: linear
-    ema_enabled: true
-    ema_decay: 0.9999
-    ema_use_for_infer: true
+  model_channels: 128
+  channel_mult: [1, 1, 2, 2, 4, 4]
+  attention_resolutions: [32, 16, 8]
+  num_heads: 4
+  num_res_blocks: 2
+  resblock_updown: true
+  use_scale_shift_norm: true
+  no_instance: true
+  drop_rate: 0.0
+  guidance_scale: 1.0
+  noise_schedule: linear
+  ema_enabled: true
+  ema_decay: 0.9999
+  ema_use_for_infer: true
 
 data:
   dataset: standard_pairs
@@ -34,9 +32,9 @@ train:
   output_dir: outputs/celebamask/sdm
   resume_checkpoint_path: null
   mixed_precision: bf16
-  max_steps: 5e5
+  max_steps: 500000
   log_every: 50
-  save_every: 1e5
+  save_every: 100000
   learning_rate: 1e-4
   train_split: train
   gradient_accumulation_steps: 1

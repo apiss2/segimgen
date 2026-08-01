@@ -3,7 +3,12 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from usimgen.methods.common.latent_autoencoder import LatentAutoencoder
+from tests.execution_helpers import build_cpu_execution_context
+from usimgen.methods.common import latent_autoencoder
+from usimgen.methods.common.latent_autoencoder import (
+    LatentAutoencoder,
+    build_latent_autoencoder,
+)
 
 
 class _DummyVAE:
@@ -72,6 +77,79 @@ def test_latent_autoencoder_reads_required_config_fields(monkeypatch) -> None:
     module = LatentAutoencoder(pretrained_model_name_or_path="dummy", freeze=True)
     assert module.scaling_factor == 0.5
     assert module.latent_channels == 8
+
+
+def test_latent_autoencoder_reads_spatial_scale_factor(monkeypatch) -> None:
+    def _from_pretrained(*args, **kwargs):
+        del args, kwargs
+        return _DummyVAE(
+            config=SimpleNamespace(
+                scaling_factor=0.5,
+                latent_channels=4,
+                block_out_channels=(128, 256, 512, 512),
+            )
+        )
+
+    monkeypatch.setattr(
+        "usimgen.methods.common.latent_autoencoder.AutoencoderKL.from_pretrained",
+        _from_pretrained,
+    )
+
+    module = LatentAutoencoder(pretrained_model_name_or_path="dummy")
+
+    assert module.spatial_scale_factor == 8
+
+
+def test_latent_autoencoder_rejects_missing_spatial_scale_factor(monkeypatch) -> None:
+    def _from_pretrained(*args, **kwargs):
+        del args, kwargs
+        return _DummyVAE(config=SimpleNamespace(scaling_factor=0.5, latent_channels=4))
+
+    monkeypatch.setattr(
+        "usimgen.methods.common.latent_autoencoder.AutoencoderKL.from_pretrained",
+        _from_pretrained,
+    )
+
+    module = LatentAutoencoder(pretrained_model_name_or_path="dummy")
+
+    with pytest.raises(ValueError, match="空間縮小率"):
+        _ = module.spatial_scale_factor
+
+
+def test_build_latent_autoencoder_forwards_settings_and_places_on_context_device(
+    monkeypatch,
+) -> None:
+    observed: dict[str, object] = {}
+
+    class _FactoryDummy:
+        def __init__(self, **kwargs) -> None:
+            observed["settings"] = kwargs
+
+        def to(self, device: torch.device):
+            observed["device"] = device
+            return self
+
+    monkeypatch.setattr(latent_autoencoder, "LatentAutoencoder", _FactoryDummy)
+    context = build_cpu_execution_context()
+
+    module = build_latent_autoencoder(
+        context=context,
+        source="vae-source",
+        subfolder="vae",
+        freeze=False,
+        image_channels=1,
+    )
+
+    assert isinstance(module, _FactoryDummy)
+    assert observed == {
+        "settings": {
+            "pretrained_model_name_or_path": "vae-source",
+            "subfolder": "vae",
+            "freeze": False,
+            "image_channels": 1,
+        },
+        "device": torch.device("cpu"),
+    }
 
 
 def test_latent_autoencoder_raises_when_scaling_factor_missing(monkeypatch) -> None:

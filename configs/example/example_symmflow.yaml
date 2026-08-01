@@ -2,11 +2,10 @@ experiment_name: example_symmflow
 
 method:
   name: symmflow
-  params:
-    vae_pretrained_model_name_or_path: stabilityai/sd-vae-ft-mse
-    freeze_vae: true
-    beta: 15.0
-    image_weight: 0.9
+  vae_pretrained_model_name_or_path: stabilityai/sd-vae-ft-mse
+  freeze_vae: true
+  beta: 15.0
+  image_weight: 0.9
 
 data:
   dataset: standard_pairs
@@ -29,6 +28,7 @@ infer:
   checkpoint_path: outputs/example/symmflow/latest.pt
   output_dir: outputs/example/symmflow/infer
   split: val
+  seed: 42
   num_samples: 2
   num_inference_steps: 8
 

@@ -11,7 +11,7 @@ from usimgen.config.schema import (
     EvalConfig,
     ExperimentConfig,
     InferConfig,
-    MethodConfig,
+    SDMMethodConfig,
     TrainConfig,
 )
 from usimgen.eval import paired_metrics as paired_metrics_module
@@ -105,7 +105,7 @@ def _build_config(
 ) -> ExperimentConfig:
     return ExperimentConfig(
         experiment_name="test_eval_metrics",
-        method=MethodConfig(name="sdm", params={}),
+        method=SDMMethodConfig(channel_mult=(1, 1)),
         data=DataConfig(
             dataset="standard_pairs",
             root_dir=root_dir / "dataset_not_used_for_evaluation",

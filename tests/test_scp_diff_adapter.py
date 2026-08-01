@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -5,19 +6,22 @@ import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
-from diffusers import UNet2DConditionModel
+from diffusers import DDPMScheduler, UNet2DConditionModel
 from pydantic import ValidationError
 
+import usimgen.infer.diffusion as diffusion_inference
 from tests.execution_helpers import build_cpu_execution_context
 from usimgen.config.schema import (
+    ControlNetMethodConfig,
     DataConfig,
     ExperimentConfig,
     InferConfig,
-    MethodConfig,
+    SCPDiffMethodConfig,
     TrainConfig,
 )
+from usimgen.core.ema import ModuleEMA
 from usimgen.core.experiment import build_method_adapter
-from usimgen.methods.common.ema import ModuleEMA
+from usimgen.infer.solvers import build_diffusion_scheduler
 from usimgen.methods.controlnet import adapter as controlnet_adapter
 from usimgen.methods.controlnet.model import MaskOnlyControlNet
 from usimgen.methods.scp_diff import adapter as scp_diff_adapter
@@ -50,6 +54,10 @@ class _DummyLatentAutoencoder(torch.nn.Module):
     @property
     def latent_channels(self) -> int:
         return 4
+
+    @property
+    def spatial_scale_factor(self) -> int:
+        return 8
 
     def decode(self, latent: torch.Tensor) -> torch.Tensor:
         return F.interpolate(
@@ -145,16 +153,19 @@ def _save_tiny_base_unet(root: Path) -> tuple[Path, Path]:
     return unet_path, context_path
 
 
-def _method_params(unet_path: Path, context_path: Path) -> dict[str, object]:
-    return {
-        "base_unet_pretrained_model_name_or_path": str(unet_path),
-        "base_unet_fixed_context_source": "artifact",
-        "base_unet_fixed_context_path": str(context_path),
-        "conditioning_scale": 0.75,
-        "noise_schedule": "linear",
-        "freeze_vae": True,
-        "vae_pretrained_model_name_or_path": "dummy/vae",
-    }
+def _controlnet_method_config(
+    unet_path: Path,
+    context_path: Path,
+) -> ControlNetMethodConfig:
+    return ControlNetMethodConfig(
+        base_unet_pretrained_model_name_or_path=str(unet_path),
+        base_unet_fixed_context_source="artifact",
+        base_unet_fixed_context_path=context_path,
+        conditioning_scale=0.75,
+        noise_schedule="linear",
+        freeze_vae=True,
+        vae_pretrained_model_name_or_path="dummy/vae",
+    )
 
 
 def _config(
@@ -165,21 +176,31 @@ def _config(
     prior_stats_path: Path | None = None,
     prior_diffusion_step: int = 999,
     seed: int = 123,
-    method_params: dict[str, object] | None = None,
+    method_config: ControlNetMethodConfig | SCPDiffMethodConfig | None = None,
     image_size: int = 64,
     num_classes: int = 2,
 ) -> ExperimentConfig:
-    params = method_params or {
-        "base_unet_pretrained_model_name_or_path": "dummy/unet",
-        "base_unet_fixed_context_source": "none",
-        "conditioning_scale": 1.0,
-        "noise_schedule": "linear",
-        "freeze_vae": True,
-        "vae_pretrained_model_name_or_path": "dummy/vae",
-    }
+    if method_config is None:
+        common_fields = {
+            "base_unet_pretrained_model_name_or_path": "dummy/unet",
+            "base_unet_fixed_context_source": "none",
+            "conditioning_scale": 1.0,
+            "noise_schedule": "linear",
+            "freeze_vae": True,
+            "vae_pretrained_model_name_or_path": "dummy/vae",
+        }
+        if method_name == "controlnet":
+            method_config = ControlNetMethodConfig(**common_fields)
+        else:
+            method_config = SCPDiffMethodConfig(
+                **common_fields,
+                prior_type=prior_type,
+                prior_stats_path=prior_stats_path,
+                prior_diffusion_step=prior_diffusion_step,
+            )
     return ExperimentConfig(
         experiment_name="test_scp_diff",
-        method=MethodConfig(name=method_name, params=params),
+        method=method_config,
         data=DataConfig(
             dataset="standard_pairs",
             root_dir=tmp_path,
@@ -195,9 +216,6 @@ def _config(
             use_ema=False,
             seed=seed,
             num_inference_steps=4,
-            prior_type=prior_type,
-            prior_stats_path=prior_stats_path,
-            prior_diffusion_step=prior_diffusion_step,
         ),
     )
 
@@ -300,18 +318,30 @@ def test_scp_diff_loads_controlnet_checkpoint_without_training_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     unet_path, context_path = _save_tiny_base_unet(tmp_path)
-    params = _method_params(unet_path, context_path)
+    controlnet_method = _controlnet_method_config(unet_path, context_path)
+    scp_diff_method = SCPDiffMethodConfig(
+        **controlnet_method.model_dump(exclude={"name"}),
+    )
+
+    def _build_autoencoder(*, context, source, subfolder, freeze, image_channels):
+        return _DummyLatentAutoencoder(
+            pretrained_model_name_or_path=source,
+            subfolder=subfolder,
+            freeze=freeze,
+            image_channels=image_channels,
+        ).to(context.device)
+
     monkeypatch.setattr(
         controlnet_adapter,
-        "LatentAutoencoder",
-        _DummyLatentAutoencoder,
+        "build_latent_autoencoder",
+        _build_autoencoder,
     )
 
     controlnet = build_method_adapter(
         _config(
             tmp_path,
             method_name="controlnet",
-            method_params=params,
+            method_config=controlnet_method,
         ),
         build_cpu_execution_context(seed=123),
     )
@@ -321,7 +351,7 @@ def test_scp_diff_loads_controlnet_checkpoint_without_training_state(
     scp_diff = build_method_adapter(
         _config(
             tmp_path,
-            method_params=params,
+            method_config=scp_diff_method,
         ),
         build_cpu_execution_context(seed=123),
     )
@@ -370,6 +400,40 @@ def test_normal_uses_same_initial_state_and_all_timesteps_as_controlnet(
     )
     captured: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
 
+    def _capture_sampling(
+        engine,
+        method,
+        batch,
+        *,
+        plan,
+        shape,
+        num_inference_steps,
+        **kwargs,
+    ):
+        del method, kwargs
+        scheduler = engine.training_scheduler
+        scheduler.set_timesteps(
+            num_inference_steps,
+            device=engine.execution_context.device,
+        )
+        prepared = plan.prepare(
+            scheduler=scheduler,
+            shape=shape,
+            batch=batch,
+            execution_context=engine.execution_context,
+        )
+        actual_timesteps = scheduler.timesteps if prepared.timesteps is None else prepared.timesteps
+        captured[engine.method_name] = (
+            prepared.state.detach().clone(),
+            actual_timesteps.detach().clone(),
+        )
+        return prepared.state
+
+    monkeypatch.setattr(
+        diffusion_inference.DiffusionInferenceEngine,
+        "sample",
+        _capture_sampling,
+    )
     for name, adapter in (("controlnet", controlnet), ("scp_diff", scp_diff)):
         scheduler = _FakeScheduler([900, 600, 300, 0])
         adapter.device = torch.device("cpu")
@@ -381,37 +445,10 @@ def test_normal_uses_same_initial_state_and_all_timesteps_as_controlnet(
         adapter.inference_generator = None
         adapter.ema = ModuleEMA(decay=0.999, enabled=False)
         adapter.ema_use_for_infer = False
+        monkeypatch.setattr(adapter, "_ema_scope", lambda _: nullcontext())
         if name == "scp_diff":
             adapter.prior_type = "normal"
 
-        def _capture_sampling(
-            *,
-            latents,
-            scheduler,
-            timesteps=None,
-            _name=name,
-            **kwargs,
-        ):
-            del kwargs
-            actual_timesteps = scheduler.timesteps if timesteps is None else timesteps
-            captured[_name] = (
-                latents.detach().clone(),
-                actual_timesteps.detach().clone(),
-            )
-            return latents
-
-        module = controlnet_adapter if name == "controlnet" else scp_diff_adapter
-
-        def _build_scheduler(*, _scheduler=scheduler, **kwargs):
-            del kwargs
-            return _scheduler
-
-        monkeypatch.setattr(
-            module,
-            "build_diffusion_scheduler",
-            _build_scheduler,
-        )
-        monkeypatch.setattr(module, "run_diffusion_sampling", _capture_sampling)
         torch.manual_seed(2026)
         adapter.infer(
             {
@@ -546,6 +583,187 @@ def test_joint_prior_rejects_invalid_category_fallback(tmp_path: Path) -> None:
         )
 
 
+@pytest.mark.parametrize("prior_type", ["categorical", "spatial_class_joint"])
+def test_class_based_prior_uses_spatial_statistics_for_ignore_index(
+    tmp_path: Path,
+    prior_type: str,
+) -> None:
+    spatial_mean = np.array(
+        [
+            [[10.0, 11.0], [12.0, 13.0]],
+            [[20.0, 21.0], [22.0, 23.0]],
+        ],
+        dtype=np.float64,
+    )
+    spatial_variance = np.array(
+        [
+            [[1.0, 4.0], [9.0, 16.0]],
+            [[25.0, 36.0], [49.0, 64.0]],
+        ],
+        dtype=np.float64,
+    )
+    statistics = _statistics(
+        spatial_mean=spatial_mean,
+        spatial_variance=spatial_variance,
+        category_count=np.array([0, 4], dtype=np.int64),
+        joint_count=np.zeros((2, 2, 2), dtype=np.int64),
+    )
+    adapter = _sampling_adapter(
+        tmp_path,
+        prior_type=prior_type,
+        statistics=statistics,
+    )
+    mask_index = torch.tensor([[[255, 1], [1, 255]]])
+    generator = torch.Generator(device="cpu").manual_seed(14)
+
+    actual = adapter._sample_prior_x0(
+        mask_index,
+        shape=(1, 2, 2, 2),
+        dtype=torch.float64,
+        generator=generator,
+    )
+
+    category_mean = torch.from_numpy(statistics.category_mean[1]).view(1, 1, 1, 2)
+    category_variance = torch.from_numpy(statistics.category_variance[1]).view(1, 1, 1, 2)
+    mean = category_mean.expand(1, 2, 2, 2).clone()
+    variance = category_variance.expand(1, 2, 2, 2).clone()
+    ignored = mask_index == 255
+    spatial_mean_hwc = torch.from_numpy(spatial_mean).permute(1, 2, 0)
+    spatial_variance_hwc = torch.from_numpy(spatial_variance).permute(1, 2, 0)
+    mean[ignored] = spatial_mean_hwc[ignored[0]]
+    variance[ignored] = spatial_variance_hwc[ignored[0]]
+    expected = _expected_sample(
+        mean.permute(0, 3, 1, 2),
+        variance.permute(0, 3, 1, 2),
+        seed=14,
+    )
+
+    torch.testing.assert_close(actual, expected)
+
+
+@pytest.mark.parametrize("prior_type", ["categorical", "spatial_class_joint"])
+def test_class_based_prior_still_rejects_non_ignored_out_of_range_class(
+    tmp_path: Path,
+    prior_type: str,
+) -> None:
+    adapter = _sampling_adapter(
+        tmp_path,
+        prior_type=prior_type,
+        statistics=_statistics(),
+    )
+
+    with pytest.raises(ValueError, match="対象外クラス"):
+        adapter._sample_prior_x0(
+            torch.tensor([[[255, 2], [0, 1]]]),
+            shape=(1, 2, 2, 2),
+            dtype=torch.float32,
+            generator=torch.Generator(device="cpu").manual_seed(1),
+        )
+
+
+@pytest.mark.parametrize(
+    "sampler",
+    ["ddim", "euler_discrete", "heun_discrete"],
+)
+def test_prior_initial_state_matches_selected_inference_scheduler(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    sampler: str,
+) -> None:
+    training_scheduler = DDPMScheduler(
+        num_train_timesteps=1000,
+        beta_schedule="linear",
+    )
+    scheduler = build_diffusion_scheduler(
+        sampler=sampler,
+        training_scheduler=training_scheduler,
+    )
+    scheduler.set_timesteps(10, device=torch.device("cpu"))
+    adapter = _sampling_adapter(
+        tmp_path,
+        prior_type="spatial",
+        statistics=_statistics(),
+        prior_diffusion_step=650,
+    )
+    adapter.noise_scheduler = training_scheduler
+    prior_x0 = torch.arange(8, dtype=torch.float32).reshape(1, 2, 2, 2)
+    diffusion_noise = torch.full_like(prior_x0, 0.25)
+    monkeypatch.setattr(
+        adapter,
+        "_sample_prior_x0",
+        lambda *args, **kwargs: prior_x0,
+    )
+
+    def _reject_training_scheduler(*args, **kwargs):
+        del args, kwargs
+        raise AssertionError("学習用scheduler.add_noiseが呼ばれました")
+
+    monkeypatch.setattr(training_scheduler, "add_noise", _reject_training_scheduler)
+    inference_add_noise = scheduler.add_noise
+    add_noise_timesteps: list[torch.Tensor] = []
+
+    def _record_inference_add_noise(
+        original_samples: torch.Tensor,
+        noise: torch.Tensor,
+        timesteps: torch.Tensor,
+    ) -> torch.Tensor:
+        add_noise_timesteps.append(timesteps.detach().clone())
+        return inference_add_noise(original_samples, noise, timesteps)
+
+    monkeypatch.setattr(scheduler, "add_noise", _record_inference_add_noise)
+
+    expected_scheduler = build_diffusion_scheduler(
+        sampler=sampler,
+        training_scheduler=DDPMScheduler(
+            num_train_timesteps=1000,
+            beta_schedule="linear",
+        ),
+    )
+    expected_scheduler.set_timesteps(10, device=torch.device("cpu"))
+    eligible_positions = torch.nonzero(
+        expected_scheduler.timesteps <= adapter.prior_diffusion_step,
+        as_tuple=False,
+    ).flatten()
+    selected_timestep = expected_scheduler.timesteps[eligible_positions[0]]
+    if hasattr(expected_scheduler, "index_for_timestep"):
+        expected_start_index = expected_scheduler.index_for_timestep(selected_timestep)
+    else:
+        expected_start_index = int(eligible_positions[0].item())
+    selected_timestep = expected_scheduler.timesteps[expected_start_index]
+    if hasattr(expected_scheduler, "set_begin_index"):
+        expected_scheduler.set_begin_index(expected_start_index)
+    expected = expected_scheduler.add_noise(
+        prior_x0,
+        diffusion_noise,
+        selected_timestep.expand(prior_x0.shape[0]),
+    )
+
+    prepared = scp_diff_adapter.SCPDiffSamplingPlan(
+        adapter=adapter,
+        initial_noise=diffusion_noise,
+    ).prepare(
+        scheduler=scheduler,
+        shape=prior_x0.shape,
+        batch={"semantic_map": torch.ones(1, 2, 2, 2)},
+        execution_context=adapter.execution_context,
+    )
+
+    torch.testing.assert_close(prepared.state, expected)
+    torch.testing.assert_close(
+        prepared.timesteps,
+        scheduler.timesteps[expected_start_index:],
+    )
+    assert prepared.timesteps[0].item() == selected_timestep.item()
+    assert adapter.actual_prior_timestep == int(selected_timestep.round().item())
+    assert len(add_noise_timesteps) == 1
+    torch.testing.assert_close(
+        add_noise_timesteps[0],
+        selected_timestep.expand(prior_x0.shape[0]),
+    )
+    if hasattr(scheduler, "begin_index"):
+        assert scheduler.begin_index == expected_start_index
+
+
 def test_non_normal_inference_starts_at_resolved_prior_timestep(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -566,7 +784,7 @@ def test_non_normal_inference_starts_at_resolved_prior_timestep(
     adapter.ema = ModuleEMA(decay=0.999, enabled=False)
     adapter.ema_use_for_infer = False
     monkeypatch.setattr(
-        scp_diff_adapter,
+        diffusion_inference,
         "build_diffusion_scheduler",
         lambda **kwargs: scheduler,
     )
@@ -650,11 +868,12 @@ def test_prior_configuration_rejects_unknown_type_missing_file_and_invalid_step(
     tmp_path: Path,
 ) -> None:
     common = {
-        "checkpoint_path": tmp_path / "controlnet.pt",
+        "base_unet_pretrained_model_name_or_path": "dummy/unet",
+        "base_unet_fixed_context_source": "none",
     }
     with pytest.raises(ValidationError, match="prior_type"):
-        InferConfig(**common, prior_type="unknown")
+        SCPDiffMethodConfig(**common, prior_type="unknown")
     with pytest.raises(ValidationError, match="prior_stats_path"):
         _config(tmp_path, prior_type="spatial")
     with pytest.raises(ValidationError, match="prior_diffusion_step"):
-        InferConfig(**common, prior_diffusion_step=1000)
+        SCPDiffMethodConfig(**common, prior_diffusion_step=1000)

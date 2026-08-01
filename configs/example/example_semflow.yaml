@@ -2,10 +2,9 @@ experiment_name: example_semflow
 
 method:
   name: semflow
-  params:
-    model_channels: 16
-    vae_pretrained_model_name_or_path: stabilityai/sd-vae-ft-mse
-    freeze_vae: true
+  model_channels: 16
+  vae_pretrained_model_name_or_path: stabilityai/sd-vae-ft-mse
+  freeze_vae: true
 
 data:
   dataset: standard_pairs
@@ -28,6 +27,7 @@ infer:
   checkpoint_path: outputs/example/semflow/latest.pt
   output_dir: outputs/example/semflow/infer
   split: val
+  seed: 42
   num_samples: 2
   num_inference_steps: 8
 

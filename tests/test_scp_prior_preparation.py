@@ -11,7 +11,8 @@ import torch
 from usimgen.config.schema import (
     DataConfig,
     ExperimentConfig,
-    MethodConfig,
+    InferConfig,
+    SCPDiffMethodConfig,
     SCPPriorPreparationConfig,
     TrainConfig,
 )
@@ -171,14 +172,15 @@ def _build_runner_config(
 ) -> ExperimentConfig:
     return ExperimentConfig(
         experiment_name="test_prepare_scp_prior",
-        method=MethodConfig(
-            name="scp_diff",
-            params={"vae_pretrained_model_name_or_path": _VAE_SOURCE},
+        method=SCPDiffMethodConfig(
+            base_unet_pretrained_model_name_or_path="dummy/unet",
+            base_unet_fixed_context_source="none",
+            vae_pretrained_model_name_or_path=_VAE_SOURCE,
         ),
         data=DataConfig(
             dataset="standard_pairs",
             root_dir=tmp_path,
-            image_size=2,
+            image_size=8,
             num_classes=_NUM_CLASSES,
             ignore_index=255,
             batch_size=2,
@@ -186,13 +188,13 @@ def _build_runner_config(
             augment_enabled=augment_enabled,
         ),
         train=TrainConfig(train_split="train"),
+        infer=InferConfig(checkpoint_path=tmp_path / "controlnet.pt"),
         scp_prior=SCPPriorPreparationConfig(
             output_path=tmp_path / "prepared_prior",
             minimum_sample_count=_MINIMUM_SAMPLE_COUNT,
             minimum_variance=_MINIMUM_VARIANCE,
             batch_size=1,
             disable_augmentation=disable_augmentation,
-            vae_pretrained_model_name_or_path=_VAE_SOURCE,
         ),
     )
 

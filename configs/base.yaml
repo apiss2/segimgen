@@ -2,7 +2,6 @@ experiment_name: sdm_cityscapes_baseline
 
 method:
   name: sdm
-  params: {}
 
 data:
   dataset: cityscapes
@@ -24,7 +23,7 @@ train:
   checkpoint_policy: all
   best_checkpoint_metric: loss
   best_checkpoint_mode: auto
-  mixed_precision: no
+  mixed_precision: "no"
   seed: 42
   deterministic: false
   max_steps: 2000

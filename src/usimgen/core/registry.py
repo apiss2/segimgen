@@ -36,5 +36,4 @@ def ensure_builtin_methods_registered() -> None:
     importlib.import_module("usimgen.methods.semflow.adapter")
     importlib.import_module("usimgen.methods.symmflow.adapter")
     importlib.import_module("usimgen.methods.symmflow_lite.adapter")
-    importlib.import_module("usimgen.methods.placeholders")
     _BUILTIN_REGISTERED = True

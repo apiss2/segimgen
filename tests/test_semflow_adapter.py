@@ -10,7 +10,7 @@ from usimgen.config.schema import (
     DataConfig,
     ExperimentConfig,
     InferConfig,
-    MethodConfig,
+    SemFlowMethodConfig,
     TrainConfig,
 )
 from usimgen.core.experiment import build_method_adapter
@@ -63,13 +63,26 @@ class _DummyLatentAutoencoder(torch.nn.Module):
         return self._latent_channels
 
 
+def _build_dummy_autoencoder(
+    *,
+    context,
+    source: str,
+    subfolder: str | None,
+    freeze: bool,
+    image_channels: int,
+) -> _DummyLatentAutoencoder:
+    return _DummyLatentAutoencoder(
+        pretrained_model_name_or_path=source,
+        subfolder=subfolder,
+        freeze=freeze,
+        image_channels=image_channels,
+    ).to(context.device)
+
+
 def _build_config(tmp_path: Path, *, image_channels: int = 3) -> ExperimentConfig:
     return ExperimentConfig(
         experiment_name="test_semflow",
-        method=MethodConfig(
-            name="semflow",
-            params={"model_channels": 16},
-        ),
+        method=SemFlowMethodConfig(model_channels=16),
         data=DataConfig(
             dataset="standard_pairs",
             root_dir=tmp_path,
@@ -84,7 +97,7 @@ def _build_config(tmp_path: Path, *, image_channels: int = 3) -> ExperimentConfi
 
 
 def test_semflow_adapter_train_and_infer_contract(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(semflow_adapter, "LatentAutoencoder", _DummyLatentAutoencoder)
+    monkeypatch.setattr(semflow_adapter, "build_latent_autoencoder", _build_dummy_autoencoder)
 
     config = _build_config(tmp_path)
     adapter = build_method_adapter(config, build_cpu_execution_context())
@@ -108,7 +121,7 @@ def test_semflow_adapter_train_and_infer_contract(tmp_path: Path, monkeypatch) -
 
 
 def test_semflow_adapter_supports_grayscale_images(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(semflow_adapter, "LatentAutoencoder", _DummyLatentAutoencoder)
+    monkeypatch.setattr(semflow_adapter, "build_latent_autoencoder", _build_dummy_autoencoder)
 
     config = _build_config(tmp_path, image_channels=1)
     adapter = build_method_adapter(config, build_cpu_execution_context())
@@ -128,7 +141,7 @@ def test_semflow_adapter_supports_grayscale_images(tmp_path: Path, monkeypatch) 
 
 
 def test_semflow_adapter_rejects_initial_noise(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(semflow_adapter, "LatentAutoencoder", _DummyLatentAutoencoder)
+    monkeypatch.setattr(semflow_adapter, "build_latent_autoencoder", _build_dummy_autoencoder)
 
     adapter = build_method_adapter(_build_config(tmp_path), build_cpu_execution_context())
     batch = {"semantic_map": torch.zeros(1, 4, 64, 64)}
@@ -138,7 +151,7 @@ def test_semflow_adapter_rejects_initial_noise(tmp_path: Path, monkeypatch) -> N
 
 
 def test_semflow_inference_advances_from_zero_to_one(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(semflow_adapter, "LatentAutoencoder", _DummyLatentAutoencoder)
+    monkeypatch.setattr(semflow_adapter, "build_latent_autoencoder", _build_dummy_autoencoder)
     config = _build_config(tmp_path)
     config.infer = InferConfig(
         checkpoint_path=tmp_path / "dummy.pt",

@@ -2,11 +2,18 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import torch
 import torch.nn.functional as F
+from pydantic import ValidationError
 
 from tests.execution_helpers import build_cpu_execution_context
-from usimgen.config.schema import DataConfig, ExperimentConfig, MethodConfig, TrainConfig
+from usimgen.config.schema import (
+    DataConfig,
+    ExperimentConfig,
+    SymmFlowLiteMethodConfig,
+    TrainConfig,
+)
 from usimgen.core.experiment import build_method_adapter
 from usimgen.methods.symmflow_lite import adapter as symmflow_lite_adapter
 from usimgen.methods.symmflow_lite import model as symmflow_lite_model
@@ -70,6 +77,22 @@ class _DummyLatentAutoencoder(torch.nn.Module):
         return self._latent_channels
 
 
+def _build_dummy_autoencoder(
+    *,
+    context,
+    source: str,
+    subfolder: str | None,
+    freeze: bool,
+    image_channels: int,
+) -> _DummyLatentAutoencoder:
+    return _DummyLatentAutoencoder(
+        pretrained_model_name_or_path=source,
+        subfolder=subfolder,
+        freeze=freeze,
+        image_channels=image_channels,
+    ).to(context.device)
+
+
 class _SpySymmFlowLiteUNet(torch.nn.Module):
     def __init__(
         self,
@@ -131,12 +154,9 @@ def _build_config(tmp_path: Path) -> ExperimentConfig:
 
     return ExperimentConfig(
         experiment_name="test_symmflow_lite",
-        method=MethodConfig(
-            name="symmflow_lite",
-            params={
-                "beta": 15.0,
-                "unet_config_path": str(unet_config_path),
-            },
+        method=SymmFlowLiteMethodConfig(
+            beta=15.0,
+            unet_config_path=unet_config_path,
         ),
         data=DataConfig(
             dataset="standard_pairs",
@@ -163,7 +183,11 @@ def test_symmflow_lite_default_config_is_packaged() -> None:
 
 
 def test_symmflow_lite_adapter_train_and_infer_contract(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(symmflow_lite_adapter, "LatentAutoencoder", _DummyLatentAutoencoder)
+    monkeypatch.setattr(
+        symmflow_lite_adapter,
+        "build_latent_autoencoder",
+        _build_dummy_autoencoder,
+    )
 
     config = _build_config(tmp_path)
     adapter = build_method_adapter(config, build_cpu_execution_context())
@@ -197,7 +221,11 @@ def test_symmflow_lite_adapter_uses_continuous_time_and_mask_mode_encoding(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr(symmflow_lite_adapter, "LatentAutoencoder", _DummyLatentAutoencoder)
+    monkeypatch.setattr(
+        symmflow_lite_adapter,
+        "build_latent_autoencoder",
+        _build_dummy_autoencoder,
+    )
     monkeypatch.setattr(symmflow_lite_adapter, "SymmFlowUNet", _SpySymmFlowLiteUNet)
 
     config = _build_config(tmp_path)
@@ -227,15 +255,6 @@ def test_symmflow_lite_adapter_uses_continuous_time_and_mask_mode_encoding(
     assert inference_times[-1] < 1.0
 
 
-def test_symmflow_lite_adapter_rejects_deprecated_method_params(tmp_path: Path) -> None:
-    config = _build_config(tmp_path)
-    config.method.params["model_channels"] = 64
-
-    try:
-        build_method_adapter(config, build_cpu_execution_context())
-    except ValueError as exc:
-        message = str(exc)
-    else:
-        raise AssertionError("deprecated method.params を拒否しませんでした")
-
-    assert "model_channels" in message
+def test_symmflow_lite_config_rejects_deprecated_model_channels() -> None:
+    with pytest.raises(ValidationError, match="model_channels"):
+        SymmFlowLiteMethodConfig(model_channels=64)

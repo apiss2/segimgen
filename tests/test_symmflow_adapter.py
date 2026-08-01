@@ -2,13 +2,15 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import torch
 import torch.nn.functional as F
+from pydantic import ValidationError
 
 from tests.execution_helpers import build_cpu_execution_context
-from usimgen.config.schema import DataConfig, ExperimentConfig, MethodConfig, TrainConfig
+from usimgen.config.schema import DataConfig, ExperimentConfig, SymmFlowMethodConfig, TrainConfig
+from usimgen.core import checkpoint as checkpoint_module
 from usimgen.core.experiment import build_method_adapter
-from usimgen.methods.common import checkpoint as checkpoint_module
 from usimgen.methods.symmflow import adapter as symmflow_adapter
 from usimgen.methods.symmflow import model as symmflow_model
 
@@ -69,6 +71,22 @@ class _DummyLatentAutoencoder(torch.nn.Module):
     @property
     def latent_channels(self) -> int:
         return self._latent_channels
+
+
+def _build_dummy_autoencoder(
+    *,
+    context,
+    source: str,
+    subfolder: str | None,
+    freeze: bool,
+    image_channels: int,
+) -> _DummyLatentAutoencoder:
+    return _DummyLatentAutoencoder(
+        pretrained_model_name_or_path=source,
+        subfolder=subfolder,
+        freeze=freeze,
+        image_channels=image_channels,
+    ).to(context.device)
 
 
 class _SpySymmFlowUNet(torch.nn.Module):
@@ -135,13 +153,10 @@ def _build_config(tmp_path: Path) -> ExperimentConfig:
 
     return ExperimentConfig(
         experiment_name="test_symmflow",
-        method=MethodConfig(
-            name="symmflow",
-            params={
-                "beta": 15.0,
-                "unet_config_path": str(unet_config_path),
-                "null_embedding_path": str(null_embedding_path),
-            },
+        method=SymmFlowMethodConfig(
+            beta=15.0,
+            unet_config_path=unet_config_path,
+            null_embedding_path=null_embedding_path,
         ),
         data=DataConfig(
             dataset="standard_pairs",
@@ -165,13 +180,13 @@ def test_symmflow_default_assets_are_packaged() -> None:
 
 
 def test_symmflow_adapter_train_and_infer_contract(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(symmflow_adapter, "LatentAutoencoder", _DummyLatentAutoencoder)
+    monkeypatch.setattr(symmflow_adapter, "build_latent_autoencoder", _build_dummy_autoencoder)
 
     config = _build_config(tmp_path)
     adapter = build_method_adapter(config, build_cpu_execution_context())
 
     expected_null_context = torch.load(
-        str(config.method.params["null_embedding_path"]),
+        str(config.method.null_embedding_path),
         weights_only=True,
     )
     assert torch.allclose(adapter.model.null_context.detach().cpu(), expected_null_context)
@@ -199,7 +214,7 @@ def test_symmflow_adapter_uses_continuous_time_and_mask_mode_encoding(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr(symmflow_adapter, "LatentAutoencoder", _DummyLatentAutoencoder)
+    monkeypatch.setattr(symmflow_adapter, "build_latent_autoencoder", _build_dummy_autoencoder)
     monkeypatch.setattr(symmflow_adapter, "SymmFlowUNet", _SpySymmFlowUNet)
 
     config = _build_config(tmp_path)
@@ -233,11 +248,12 @@ def test_symmflow_infer_checkpoint_load_skips_training_state(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr(symmflow_adapter, "LatentAutoencoder", _DummyLatentAutoencoder)
+    monkeypatch.setattr(symmflow_adapter, "build_latent_autoencoder", _build_dummy_autoencoder)
 
     config = _build_config(tmp_path)
-    config.method.params["ema_enabled"] = True
-    config.method.params["ema_use_for_infer"] = True
+    config.method = config.method.model_copy(
+        update={"ema_enabled": True, "ema_use_for_infer": True}
+    )
 
     adapter = build_method_adapter(config, build_cpu_execution_context())
     batch = {
@@ -280,10 +296,10 @@ def test_symmflow_checkpoint_keeps_autoencoder_when_trainable(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    monkeypatch.setattr(symmflow_adapter, "LatentAutoencoder", _DummyLatentAutoencoder)
+    monkeypatch.setattr(symmflow_adapter, "build_latent_autoencoder", _build_dummy_autoencoder)
 
     config = _build_config(tmp_path)
-    config.method.params["freeze_vae"] = False
+    config.method = config.method.model_copy(update={"freeze_vae": False})
 
     adapter = build_method_adapter(config, build_cpu_execution_context())
     batch = {
@@ -301,25 +317,16 @@ def test_symmflow_checkpoint_keeps_autoencoder_when_trainable(
     assert "autoencoder" in checkpoint["model_modules"]
 
 
-def test_symmflow_adapter_rejects_deprecated_method_params(tmp_path: Path) -> None:
-    config = _build_config(tmp_path)
-    config.method.params["symmetry_weight"] = 0.5
-
-    try:
-        build_method_adapter(config, build_cpu_execution_context())
-    except ValueError as exc:
-        message = str(exc)
-    else:
-        raise AssertionError("deprecated method.params を拒否しませんでした")
-
-    assert "symmetry_weight" in message
+def test_symmflow_config_rejects_deprecated_symmetry_weight() -> None:
+    with pytest.raises(ValidationError, match="symmetry_weight"):
+        SymmFlowMethodConfig(symmetry_weight=0.5)
 
 
 def test_symmflow_adapter_rejects_invalid_null_embedding_dim(tmp_path: Path) -> None:
     config = _build_config(tmp_path)
     invalid_path = tmp_path / "invalid_null_embed.pt"
     torch.save(torch.zeros(1, 2, 8), invalid_path)
-    config.method.params["null_embedding_path"] = str(invalid_path)
+    config.method = config.method.model_copy(update={"null_embedding_path": invalid_path})
 
     try:
         build_method_adapter(config, build_cpu_execution_context())

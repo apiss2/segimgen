@@ -1,13 +1,49 @@
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
-from dataclasses import dataclass
-from typing import Any
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Protocol
 
 import torch
+
+if TYPE_CHECKING:
+    from usimgen.core.execution import ExecutionContext
 
 BatchValue = torch.Tensor | list[str]
 Batch = dict[str, BatchValue]
 ScalarMetrics = dict[str, float]
+
+
+@dataclass(frozen=True, slots=True)
+class LossOutput:
+    """手法固有の損失と、その内訳を学習エンジンへ渡す。"""
+
+    loss: torch.Tensor
+    metrics: Mapping[str, torch.Tensor | float] = field(default_factory=dict)
+
+
+class Method(Protocol):
+    """学習・推論基盤が手法実装へ要求する最小契約。"""
+
+    def build_modules(self, context: ExecutionContext) -> None: ...
+
+    def compute_loss(self, batch: Batch) -> LossOutput: ...
+
+    def predict_for_sampling(
+        self,
+        state: torch.Tensor,
+        time_or_step: object,
+        batch: Batch,
+    ) -> torch.Tensor: ...
+
+    def trainable_parameters(self) -> Iterable[torch.nn.Parameter]: ...
+
+    def checkpoint_modules(self) -> Mapping[str, torch.nn.Module]: ...
+
+    def extra_state_dict(self) -> dict[str, object]: ...
+
+    def load_extra_state_dict(self, state: Mapping[str, object]) -> None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,7 +135,14 @@ class MethodAdapter(ABC):
         *,
         load_training_state: bool = True,
     ) -> dict[str, Any] | None:
-        from usimgen.methods.common.checkpoint import CheckpointManager
+        training_engine = getattr(self, "training_engine", None)
+        if training_engine is not None:
+            return training_engine.load_checkpoint(
+                checkpoint_path,
+                load_training_state=load_training_state,
+            )
+
+        from usimgen.core.checkpoint import CheckpointManager
 
         return CheckpointManager(self).load(
             checkpoint_path,
@@ -112,7 +155,15 @@ class MethodAdapter(ABC):
         *,
         data_sampler_state: Mapping[str, Any] | None = None,
     ) -> None:
-        from usimgen.methods.common.checkpoint import CheckpointManager
+        training_engine = getattr(self, "training_engine", None)
+        if training_engine is not None:
+            training_engine.save_checkpoint(
+                checkpoint_path,
+                data_sampler_state=data_sampler_state,
+            )
+            return
+
+        from usimgen.core.checkpoint import CheckpointManager
 
         CheckpointManager(self).save(
             checkpoint_path,
@@ -123,7 +174,7 @@ class MethodAdapter(ABC):
         return self.config.method.name
 
     def checkpoint_model_config(self) -> dict[str, Any]:
-        from usimgen.methods.common.checkpoint import build_model_config
+        from usimgen.core.checkpoint import build_model_config
 
         return build_model_config(
             self.config,
@@ -151,6 +202,10 @@ class MethodAdapter(ABC):
             raise ValueError("この手法はmethod_extra_stateを持ちません")
 
     def get_training_progress(self) -> TrainingProgress:
+        training_engine = getattr(self, "training_engine", None)
+        if training_engine is not None:
+            return training_engine.get_training_progress()
+
         optimization = getattr(self, "optimization", None)
         if optimization is None:
             return TrainingProgress(micro_step=0, optimizer_step=0, samples_seen=0)

@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 import usimgen.infer.solvers as solvers
 from usimgen.config.schema import InferConfig
+from usimgen.core.flow import FORWARD_FLOW, FlowDirection
 from usimgen.infer.solvers import (
     build_diffusion_scheduler,
     resolve_sampler,
@@ -92,7 +93,7 @@ def test_infer_config_rejects_solver_order_for_other_sampler() -> None:
         InferConfig(
             checkpoint_path=Path("dummy.pt"),
             sampler="ddpm",
-            solver_order=2,
+            solver_order=3,
         )
 
 
@@ -184,6 +185,7 @@ def test_flow_sampling_rejects_invalid_steps(sampler: str, steps: int) -> None:
             sampler=sampler,
             state=torch.zeros(1),
             steps=steps,
+            direction=FORWARD_FLOW,
             velocity_fn=lambda state, time: state + time,
         )
 
@@ -206,6 +208,7 @@ def test_flow_sampling_uses_standard_euler_and_heun_times() -> None:
         sampler="euler",
         state=torch.zeros(1),
         steps=4,
+        direction=FORWARD_FLOW,
         velocity_fn=_euler_velocity,
         show_progress=False,
     )
@@ -213,6 +216,7 @@ def test_flow_sampling_uses_standard_euler_and_heun_times() -> None:
         sampler="heun",
         state=torch.zeros(1),
         steps=4,
+        direction=FORWARD_FLOW,
         velocity_fn=_heun_velocity,
         show_progress=False,
     )
@@ -232,6 +236,7 @@ def test_euler_error_decreases_as_steps_increase() -> None:
         sampler="euler",
         state=torch.ones(1, dtype=torch.float64),
         steps=4,
+        direction=FORWARD_FLOW,
         velocity_fn=_velocity,
         show_progress=False,
     )
@@ -239,6 +244,7 @@ def test_euler_error_decreases_as_steps_increase() -> None:
         sampler="euler",
         state=torch.ones(1, dtype=torch.float64),
         steps=32,
+        direction=FORWARD_FLOW,
         velocity_fn=_velocity,
         show_progress=False,
     )
@@ -255,6 +261,7 @@ def test_heun_error_is_smaller_than_euler_at_same_step_count() -> None:
         sampler="euler",
         state=torch.ones(1, dtype=torch.float64),
         steps=8,
+        direction=FORWARD_FLOW,
         velocity_fn=_velocity,
         show_progress=False,
     )
@@ -262,6 +269,7 @@ def test_heun_error_is_smaller_than_euler_at_same_step_count() -> None:
         sampler="heun",
         state=torch.ones(1, dtype=torch.float64),
         steps=8,
+        direction=FORWARD_FLOW,
         velocity_fn=_velocity,
         show_progress=False,
     )
@@ -318,8 +326,25 @@ def test_run_flow_sampling_progress_can_be_disabled(
         sampler="euler",
         state=torch.zeros(1, 1),
         steps=4,
+        direction=FORWARD_FLOW,
         velocity_fn=lambda state, time: torch.ones_like(state),
         show_progress=False,
     )
 
     assert calls == 0
+
+
+def test_flow_sampling_uses_explicit_reverse_direction() -> None:
+    times: list[float] = []
+
+    result = run_flow_sampling(
+        sampler="euler",
+        state=torch.ones(1),
+        steps=2,
+        direction=FlowDirection(start=1.0, end=0.0),
+        velocity_fn=lambda state, time: times.append(time) or torch.ones_like(state),
+        show_progress=False,
+    )
+
+    assert times == [1.0, 0.5]
+    torch.testing.assert_close(result, torch.zeros(1))

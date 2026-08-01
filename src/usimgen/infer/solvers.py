@@ -10,6 +10,8 @@ from diffusers import (
 )
 from tqdm.auto import tqdm
 
+from usimgen.core.flow import FlowDirection
+
 DiffusionPredictFn = Callable[[torch.Tensor, torch.Tensor], torch.Tensor]
 FlowVelocityFn = Callable[[torch.Tensor, float], torch.Tensor]
 type DiffusionScheduler = (
@@ -168,14 +170,15 @@ def run_flow_sampling(
     sampler: str,
     state: torch.Tensor,
     steps: int,
+    direction: FlowDirection,
     velocity_fn: FlowVelocityFn,
     show_progress: bool = True,
 ) -> torch.Tensor:
-    """学習時と同じ向きで t=0 から t=1 までFlow ODEを積分する。"""
+    """明示された時間方向でFlow ODEを積分する。"""
     if steps < 1:
         raise ValueError("stepsは1以上で指定してください")
 
-    dt = 1.0 / steps
+    dt = (direction.end - direction.start) / steps
     index_iter = _with_progress(
         sampler=sampler,
         iterable=range(steps),
@@ -186,7 +189,7 @@ def run_flow_sampling(
     if sampler == "euler":
         current = state
         for index in index_iter:
-            time_value = index / steps
+            time_value = direction.start + index * dt
             velocity = velocity_fn(current, time_value)
             current = current + dt * velocity
         return current
@@ -194,10 +197,10 @@ def run_flow_sampling(
     if sampler == "heun":
         current = state
         for index in index_iter:
-            time_start = index / steps
+            time_start = direction.start + index * dt
             velocity_start = velocity_fn(current, time_start)
             predictor = current + dt * velocity_start
-            time_end = (index + 1) / steps
+            time_end = direction.start + (index + 1) * dt
             velocity_end = velocity_fn(predictor, time_end)
             current = current + dt * 0.5 * (velocity_start + velocity_end)
         return current

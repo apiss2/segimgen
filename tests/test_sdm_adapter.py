@@ -1,40 +1,44 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import torch
 
-import usimgen.methods.sdm.adapter as sdm_adapter
+import usimgen.infer.diffusion as diffusion_inference
 from tests.execution_helpers import build_cpu_execution_context
 from usimgen.config.schema import (
     DataConfig,
     ExperimentConfig,
     InferConfig,
-    MethodConfig,
+    SDMMethodConfig,
     TrainConfig,
 )
 from usimgen.core.experiment import build_method_adapter
+from usimgen.methods.sdm import adapter as sdm_adapter
 from usimgen.methods.sdm.model import SpatialSelfAttention
 
 
-def _build_config(tmp_path: Path, *, image_channels: int = 3) -> ExperimentConfig:
+def _build_config(
+    tmp_path: Path,
+    *,
+    image_channels: int = 3,
+    num_train_timesteps: int = 1000,
+) -> ExperimentConfig:
     return ExperimentConfig(
         experiment_name="test_sdm",
-        method=MethodConfig(
-            name="sdm",
-            params={
-                "model_channels": 16,
-                "channel_mult": "1,2,2",
-                "attention_resolutions": "16,8",
-                "num_head_channels": 8,
-                "num_heads": 2,
-                "num_res_blocks": 2,
-                "resblock_updown": True,
-                "use_scale_shift_norm": True,
-                "no_instance": False,
-                "drop_rate": 0.2,
-                "guidance_scale": 1.5,
-                "noise_schedule": "linear",
-            },
+        method=SDMMethodConfig(
+            model_channels=16,
+            channel_mult=(1, 2, 2),
+            attention_resolutions=(16, 8),
+            num_heads=2,
+            num_res_blocks=2,
+            resblock_updown=True,
+            use_scale_shift_norm=True,
+            no_instance=False,
+            drop_rate=0.2,
+            guidance_scale=1.5,
+            noise_schedule="linear",
+            num_train_timesteps=num_train_timesteps,
         ),
         data=DataConfig(
             dataset="standard_pairs",
@@ -47,6 +51,61 @@ def _build_config(tmp_path: Path, *, image_channels: int = 3) -> ExperimentConfi
         ),
         train=TrainConfig(max_steps=1, log_every=1, save_every=1, learning_rate=1e-4),
     )
+
+
+def test_sdm_adapter_uses_configured_num_train_timesteps(tmp_path: Path) -> None:
+    config = _build_config(tmp_path, num_train_timesteps=123)
+
+    adapter = build_method_adapter(config, build_cpu_execution_context())
+
+    assert adapter.noise_scheduler.config.num_train_timesteps == 123
+
+
+@pytest.mark.parametrize(
+    ("guidance_scale", "expected", "expected_calls"),
+    [
+        (0.5, 4.0, 2),
+        (1.0, 6.0, 1),
+        (1.5, 8.0, 2),
+    ],
+)
+def test_sdm_predict_for_sampling_applies_guidance_for_all_non_unit_scales(
+    tmp_path: Path,
+    monkeypatch,
+    guidance_scale: float,
+    expected: float,
+    expected_calls: int,
+) -> None:
+    adapter = build_method_adapter(
+        _build_config(tmp_path),
+        build_cpu_execution_context(),
+    )
+    adapter.guidance_scale = guidance_scale
+    calls: list[torch.Tensor] = []
+
+    def _forward(
+        state: torch.Tensor,
+        timesteps: torch.Tensor,
+        condition: torch.Tensor,
+    ) -> torch.Tensor:
+        del timesteps
+        calls.append(condition)
+        value = 6.0 if torch.any(condition != 0.0) else 2.0
+        return torch.full_like(state, value)
+
+    monkeypatch.setattr(adapter.model, "forward", _forward)
+    state = torch.zeros(1, 3, 16, 16)
+    prediction = adapter.predict_for_sampling(
+        state,
+        torch.tensor(10),
+        {
+            "condition_map": torch.ones(1, 5, 16, 16),
+            "unconditional_condition": torch.zeros(1, 5, 16, 16),
+        },
+    )
+
+    assert torch.all(prediction == expected)
+    assert len(calls) == expected_calls
 
 
 def test_sdm_adapter_train_and_infer_contract(tmp_path: Path) -> None:
@@ -75,7 +134,7 @@ def test_sdm_adapter_train_and_infer_contract(tmp_path: Path) -> None:
 def test_sdm_adapter_updates_ema_only_after_optimizer_step(tmp_path: Path, monkeypatch) -> None:
     config = _build_config(tmp_path)
     config.train.gradient_accumulation_steps = 2
-    config.method.params["ema_enabled"] = True
+    config.method = config.method.model_copy(update={"ema_enabled": True})
     adapter = build_method_adapter(config, build_cpu_execution_context())
     update_calls: list[torch.nn.Module] = []
     monkeypatch.setattr(adapter.ema, "update", update_calls.append)
@@ -131,7 +190,7 @@ def test_sdm_adapter_enables_clipped_ddim_sampling(tmp_path: Path, monkeypatch) 
         captured_calls.append(kwargs)
         return SimpleNamespace(prev_sample=sample)
 
-    original_builder = sdm_adapter.build_diffusion_scheduler
+    original_builder = diffusion_inference.build_diffusion_scheduler
 
     def _build_scheduler(**kwargs):
         scheduler = original_builder(**kwargs)
@@ -139,7 +198,11 @@ def test_sdm_adapter_enables_clipped_ddim_sampling(tmp_path: Path, monkeypatch) 
         monkeypatch.setattr(scheduler, "step", _fake_step)
         return scheduler
 
-    monkeypatch.setattr(sdm_adapter, "build_diffusion_scheduler", _build_scheduler)
+    monkeypatch.setattr(
+        diffusion_inference,
+        "build_diffusion_scheduler",
+        _build_scheduler,
+    )
 
     outputs = adapter.infer(batch)
 
@@ -169,7 +232,8 @@ def test_sdm_adapter_infer_does_not_apply_condition_drop(tmp_path: Path, monkeyp
     }
     batch["semantic_map"][:, 1, :, :] = 1.0
 
-    def _unexpected_cond_drop(_: torch.Tensor) -> torch.Tensor:
+    def _unexpected_cond_drop(*args, **kwargs) -> torch.Tensor:
+        del args, kwargs
         raise AssertionError("infer must not call _apply_cond_drop")
 
     original_forward = adapter.model.forward
@@ -178,7 +242,7 @@ def test_sdm_adapter_infer_does_not_apply_condition_drop(tmp_path: Path, monkeyp
         assert adapter.model.training is False
         return original_forward(*args, **kwargs)
 
-    monkeypatch.setattr(adapter, "_apply_cond_drop", _unexpected_cond_drop)
+    monkeypatch.setattr(sdm_adapter, "drop_condition", _unexpected_cond_drop)
     monkeypatch.setattr(adapter.model, "forward", _spy_forward)
 
     outputs = adapter.infer(batch)

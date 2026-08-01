@@ -10,7 +10,7 @@ from usimgen.config.schema import (
     DataConfig,
     ExperimentConfig,
     InferConfig,
-    MethodConfig,
+    SDMMethodConfig,
     TrainConfig,
 )
 from usimgen.runners import infer as infer_runner
@@ -59,7 +59,7 @@ def _build_config(
 
     return ExperimentConfig(
         experiment_name="test_infer_runner",
-        method=MethodConfig(name="sdm", params={}),
+        method=SDMMethodConfig(channel_mult=(1, 1)),
         data=DataConfig(
             dataset="standard_pairs",
             root_dir=tmp_path,

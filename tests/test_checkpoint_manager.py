@@ -7,15 +7,18 @@ import pytest
 import torch
 
 from tests.execution_helpers import build_cpu_execution_context
-from usimgen.config.schema import DataConfig, ExperimentConfig, MethodConfig, TrainConfig
-from usimgen.core.interfaces import Batch, MethodAdapter, ScalarMetrics, TrainStepResult
-from usimgen.data.builder import ResumableBatchSampler
-from usimgen.methods.common.checkpoint import (
+from usimgen.config.loader import load_experiment_config
+from usimgen.config.schema import DataConfig, ExperimentConfig, SemFlowMethodConfig, TrainConfig
+from usimgen.core.checkpoint import (
     _TRAINING_REQUIRED_KEYS,
     CHECKPOINT_FORMAT_VERSION,
+    _model_config_hash,
+    build_model_config,
 )
-from usimgen.methods.common.ema import ModuleEMA
-from usimgen.methods.common.optimization import TrainOptimizationController
+from usimgen.core.ema import ModuleEMA
+from usimgen.core.interfaces import Batch, MethodAdapter, ScalarMetrics, TrainStepResult
+from usimgen.core.optimization import TrainOptimizationController
+from usimgen.data.builder import ResumableBatchSampler
 
 
 class _ToyAdapter(MethodAdapter):
@@ -32,7 +35,11 @@ class _ToyAdapter(MethodAdapter):
             train_config=config.train,
             execution_context=self.execution_context,
         )
-        self.ema = ModuleEMA(decay=0.9, enabled=False)
+        self.ema = ModuleEMA(
+            decay=config.method.ema_decay,
+            enabled=config.method.ema_enabled,
+        )
+        self.ema.initialize(self.model)
 
     def build(self) -> None:
         return
@@ -49,11 +56,14 @@ class _ToyAdapter(MethodAdapter):
         inputs = sample_ids.float().unsqueeze(1)
         targets = inputs * 0.25 + random_offset
         loss = torch.nn.functional.mse_loss(self.model(inputs), targets)
-        return self.optimization.backward_step(
+        result = self.optimization.backward_step(
             loss,
             metrics={"loss": float(loss.detach())},
             sample_count=len(sample_ids),
         )
+        if result.did_optimizer_step:
+            self.ema.update(self.model)
+        return result
 
     def validation_step(self, batch: Batch) -> ScalarMetrics:
         del batch
@@ -77,12 +87,12 @@ def _config(
     image_channels: int = 3,
     vae_source: str | None = None,
 ) -> ExperimentConfig:
-    method_params: dict[str, int | str] = {"model_channels": 1}
-    if vae_source is not None:
-        method_params["vae_pretrained_model_name_or_path"] = vae_source
     return ExperimentConfig(
         experiment_name="checkpoint_test",
-        method=MethodConfig(name="sdm", params=method_params),
+        method=SemFlowMethodConfig(
+            model_channels=1,
+            vae_pretrained_model_name_or_path=vae_source or "stabilityai/sd-vae-ft-mse",
+        ),
         data=DataConfig(
             root_dir=tmp_path,
             image_size=8,
@@ -213,6 +223,99 @@ def test_interrupted_resume_matches_continuous_training(tmp_path: Path) -> None:
     assert continuous.optimization.get_lr() == resumed.optimization.get_lr()
     assert continuous.get_training_progress() == resumed.get_training_progress()
     assert continuous_next_random == resumed_next_random
+
+
+@pytest.mark.parametrize(
+    ("step1_path", "step2_path"),
+    [
+        (
+            Path("configs/celebamask/celebamask_sdm_step1.yaml"),
+            Path("configs/celebamask/celebamask_sdm_step2.yaml"),
+        ),
+        (
+            Path("configs/celebamask/celebamask-symm_sdm_step1.yaml"),
+            Path("configs/celebamask/celebamask-symm_sdm_step2.yaml"),
+        ),
+    ],
+)
+def test_celebamask_sdm_step2_resumes_step1_training_state(
+    tmp_path: Path,
+    step1_path: Path,
+    step2_path: Path,
+) -> None:
+    step1_config = load_experiment_config([step1_path])
+    step2_config = load_experiment_config([step2_path])
+    assert build_model_config(step1_config) == build_model_config(step2_config)
+
+    _seed_all(123)
+    step1_adapter = _ToyAdapter(step1_config)
+    step1_adapter.train_step({"sample_id": torch.tensor([1, 2])})
+    progress_state = step1_adapter.optimization.state_dict()
+    progress_state.update(
+        micro_step=step1_config.train.max_steps,
+        optimizer_step=step1_config.train.max_steps,
+        samples_seen=123456,
+    )
+    step1_adapter.optimization.load_state_dict(progress_state)
+    checkpoint_path = tmp_path / f"{step1_path.stem}.pt"
+    sampler_state = {"epoch": 12, "committed_batches": 345}
+    step1_adapter.save_checkpoint(
+        str(checkpoint_path),
+        data_sampler_state=sampler_state,
+    )
+    saved = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+    saved["model_config"]["method_params"].update(
+        {
+            "drop_rate": step1_config.method.drop_rate,
+            "guidance_scale": step1_config.method.guidance_scale,
+            "ema_use_for_infer": step1_config.method.ema_use_for_infer,
+        }
+    )
+    saved["model_config_hash"] = _model_config_hash(saved["model_config"])
+    torch.save(saved, checkpoint_path)
+    expected_random = (
+        random.random(),
+        float(np.random.random()),
+        float(torch.rand(())),
+        float(torch.rand((), generator=step1_adapter.execution_context.generator)),
+    )
+
+    _seed_all(999)
+    step2_adapter = _ToyAdapter(step2_config)
+    restored_sampler_state = step2_adapter.load_checkpoint(str(checkpoint_path))
+    restored_random = (
+        random.random(),
+        float(np.random.random()),
+        float(torch.rand(())),
+        float(torch.rand((), generator=step2_adapter.execution_context.generator)),
+    )
+
+    assert restored_sampler_state == sampler_state
+    assert step2_adapter.get_training_progress().optimizer_step == step1_config.train.max_steps
+    _assert_nested_equal(
+        saved["optimizer"]["state"],
+        step2_adapter.optimizer.state_dict()["state"],
+    )
+    _assert_nested_equal(saved["ema"], step2_adapter.ema.to_checkpoint())
+    assert restored_random == expected_random
+    assert all(
+        group["lr"] == step2_config.train.learning_rate
+        for group in step2_adapter.optimizer.param_groups
+    )
+
+
+def test_model_compatibility_ignores_inference_and_conditioning_only_settings(
+    tmp_path: Path,
+) -> None:
+    config = _config(tmp_path)
+    changed_method = config.method.model_copy(
+        update={
+            "ema_use_for_infer": not config.method.ema_use_for_infer,
+        }
+    )
+    changed = config.model_copy(update={"method": changed_method})
+
+    assert build_model_config(config) == build_model_config(changed)
 
 
 def test_checkpoint_has_safe_versioned_required_format(tmp_path: Path) -> None:
@@ -369,7 +472,7 @@ def test_atomic_save_failure_preserves_previous_checkpoint(
         del source, destination
         raise OSError("replace failed")
 
-    monkeypatch.setattr("usimgen.methods.common.checkpoint.os.replace", _fail_replace)
+    monkeypatch.setattr("usimgen.core.checkpoint.os.replace", _fail_replace)
     with pytest.raises(OSError, match="replace failed"):
         adapter.save_checkpoint(str(checkpoint_path))
 

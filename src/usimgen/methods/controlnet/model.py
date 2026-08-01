@@ -8,6 +8,8 @@ import torch
 from diffusers import ControlNetModel, UNet2DConditionModel
 from torch import nn
 
+from usimgen.core.serialization import load_model_artifact
+
 
 def _normalize_metadata(value: Any) -> Any:
     if value is None or isinstance(value, str | int | float | bool):
@@ -100,12 +102,12 @@ def _validate_sample_size(unet: UNet2DConditionModel, expected_sample_size: int)
         )
 
 
-def _load_artifact_context(path: str) -> tuple[torch.Tensor, dict[str, Any]]:
+def _load_artifact_context(path: str | Path) -> tuple[torch.Tensor, dict[str, Any]]:
     artifact_path = Path(path)
     if not artifact_path.is_file():
         raise ValueError(f"固定コンテキスト成果物が見つかりません: {artifact_path}")
 
-    payload = torch.load(artifact_path, map_location="cpu", weights_only=True)
+    payload = load_model_artifact(artifact_path)
     if isinstance(payload, torch.Tensor):
         fixed_context = payload
     elif isinstance(payload, Mapping) and isinstance(payload.get("fixed_context"), torch.Tensor):
@@ -183,7 +185,7 @@ class MaskOnlyControlNet(nn.Module):
         base_unet_subfolder: str | None,
         base_unet_revision: str | None,
         fixed_context_source: str,
-        fixed_context_path: str | None,
+        fixed_context_path: str | Path | None,
         context_pretrained_model_name_or_path: str | None,
         tokenizer_subfolder: str,
         text_encoder_subfolder: str,
@@ -263,7 +265,7 @@ class MaskOnlyControlNet(nn.Module):
         self,
         *,
         fixed_context_source: str,
-        fixed_context_path: str | None,
+        fixed_context_path: str | Path | None,
         context_pretrained_model_name_or_path: str | None,
         base_unet_pretrained_model_name_or_path: str,
         tokenizer_subfolder: str,
@@ -279,7 +281,7 @@ class MaskOnlyControlNet(nn.Module):
             return torch.empty(1, 0, 0), {"method": "none"}
 
         if fixed_context_source == "artifact":
-            if fixed_context_path is None or not fixed_context_path.strip():
+            if fixed_context_path is None or not str(fixed_context_path):
                 raise ValueError("artifact方式では固定コンテキスト成果物のパスが必要です")
             return _load_artifact_context(fixed_context_path)
 

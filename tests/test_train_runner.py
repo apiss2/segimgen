@@ -8,7 +8,8 @@ from usimgen.config.schema import (
     DataConfig,
     ExperimentConfig,
     InferConfig,
-    MethodConfig,
+    SCPDiffMethodConfig,
+    SDMMethodConfig,
     TrainConfig,
 )
 from usimgen.core.interfaces import TrainingProgress, TrainStepResult
@@ -87,7 +88,7 @@ def _build_config(
 ) -> ExperimentConfig:
     return ExperimentConfig(
         experiment_name="test_train_runner",
-        method=MethodConfig(name="sdm", params={}),
+        method=SDMMethodConfig(channel_mult=(1, 1)),
         data=DataConfig(
             dataset="standard_pairs",
             root_dir=tmp_path,
@@ -150,7 +151,10 @@ def test_run_train_counts_max_steps_as_optimizer_updates(tmp_path: Path, monkeyp
 
 def test_run_train_rejects_scp_diff_before_data_or_model_build(tmp_path: Path, monkeypatch) -> None:
     config = _build_config(tmp_path, max_steps=1)
-    config.method = MethodConfig(name="scp_diff", params={})
+    config.method = SCPDiffMethodConfig(
+        base_unet_pretrained_model_name_or_path="dummy/unet",
+        base_unet_fixed_context_source="none",
+    )
 
     def _unexpected_call(*args, **kwargs):
         del args, kwargs

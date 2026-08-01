@@ -2,11 +2,10 @@ experiment_name: example_sdm
 
 method:
   name: sdm
-  params:
-    model_channels: 16
-    drop_rate: 0.2
-    guidance_scale: 1.5
-    noise_schedule: linear
+  model_channels: 16
+  drop_rate: 0.2
+  guidance_scale: 1.5
+  noise_schedule: linear
 
 data:
   dataset: standard_pairs
@@ -29,6 +28,7 @@ infer:
   checkpoint_path: outputs/example/sdm/latest.pt
   output_dir: outputs/example/sdm/infer
   split: val
+  seed: 42
   num_samples: 2
   num_inference_steps: 8
 

@@ -2,15 +2,14 @@ experiment_name: example_controlnet
 
 method:
   name: controlnet
-  params:
-    base_unet_pretrained_model_name_or_path: stable-diffusion-v1-5/stable-diffusion-v1-5
-    base_unet_subfolder: unet
-    base_unet_fixed_context_source: stable_diffusion
-    noise_schedule: linear
-    conditioning_scale: 1.0
-    vae_pretrained_model_name_or_path: stable-diffusion-v1-5/stable-diffusion-v1-5
-    vae_subfolder: vae
-    freeze_vae: true
+  base_unet_pretrained_model_name_or_path: stable-diffusion-v1-5/stable-diffusion-v1-5
+  base_unet_subfolder: unet
+  base_unet_fixed_context_source: stable_diffusion
+  noise_schedule: linear
+  conditioning_scale: 1.0
+  vae_pretrained_model_name_or_path: stable-diffusion-v1-5/stable-diffusion-v1-5
+  vae_subfolder: vae
+  freeze_vae: true
 
 data:
   dataset: standard_pairs
@@ -33,6 +32,7 @@ infer:
   checkpoint_path: outputs/example/controlnet/latest.pt
   output_dir: outputs/example/controlnet/infer
   split: val
+  seed: 42
   num_samples: 2
   num_inference_steps: 8
 

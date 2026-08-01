@@ -6,6 +6,8 @@ import torch
 from diffusers import UNet2DConditionModel
 from torch import nn
 
+from usimgen.core.serialization import load_model_artifact
+
 _ASSET_ROOT = files("usimgen.assets")
 _DEFAULT_SD_UNET_CONFIG_RESOURCE = _ASSET_ROOT.joinpath("symmflow", "sd_unet_config.json")
 _DEFAULT_NULL_EMBEDDING_RESOURCE = _ASSET_ROOT.joinpath("symmflow", "sd_emptyembed.pt")
@@ -50,10 +52,10 @@ def _load_null_embedding(
     if null_embedding_path is None:
         source = _DEFAULT_NULL_EMBEDDING_RESOURCE
         with source.open("rb") as handle:
-            loaded = torch.load(handle, map_location="cpu", weights_only=True)
+            loaded = load_model_artifact(handle)
     else:
         source = _resolve_path(null_embedding_path)
-        loaded = torch.load(source, map_location="cpu", weights_only=True)
+        loaded = load_model_artifact(source)
 
     if not isinstance(loaded, torch.Tensor):
         raise TypeError(f"Null embedding must be a tensor: {source}")

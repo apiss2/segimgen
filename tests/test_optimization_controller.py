@@ -7,7 +7,7 @@ import torch
 from tests.execution_helpers import build_cpu_execution_context
 from usimgen.config.schema import TrainConfig
 from usimgen.core.execution import ExecutionContext, supports_bf16
-from usimgen.methods.common.optimization import TrainOptimizationController
+from usimgen.core.optimization import TrainOptimizationController
 
 
 def _build_model_and_optimizer() -> tuple[torch.nn.Module, torch.optim.Optimizer]:
@@ -21,6 +21,7 @@ def _build_controller(
     *,
     gradient_accumulation_steps: int,
     max_steps: int,
+    learning_rate: float = 1e-3,
     lr_scheduler: str = "constant",
     lr_warmup_steps: int = 0,
     max_grad_norm: float | None = None,
@@ -31,7 +32,7 @@ def _build_controller(
         train_config=TrainConfig(
             gradient_accumulation_steps=gradient_accumulation_steps,
             max_steps=max_steps,
-            learning_rate=1e-3,
+            learning_rate=learning_rate,
             lr_scheduler=lr_scheduler,
             lr_warmup_steps=lr_warmup_steps,
             max_grad_norm=max_grad_norm,
@@ -241,6 +242,90 @@ def test_optimization_controller_restores_all_training_counters() -> None:
     torch.testing.assert_close(restored_random, expected_random)
 
 
+def test_constant_scheduler_resume_accepts_new_duration_and_learning_rate() -> None:
+    model = torch.nn.Linear(4, 2)
+    optimizer = torch.optim.AdamW(
+        [
+            {"params": [model.weight], "lr": 0.1, "initial_lr": 0.1},
+            {"params": [model.bias], "lr": 0.2, "initial_lr": 0.2},
+        ]
+    )
+    controller = _build_controller(
+        optimizer,
+        gradient_accumulation_steps=1,
+        max_steps=20,
+        learning_rate=2e-4,
+        lr_scheduler="constant",
+        lr_warmup_steps=3,
+        max_grad_norm=1.0,
+    )
+    state = controller.optimization_state_dict()
+    state.update(max_steps=10, learning_rate=1e-3)
+
+    controller.load_optimization_state_dict(
+        state,
+        micro_step=7,
+        optimizer_step=7,
+        samples_seen=14,
+    )
+
+    assert all(group["lr"] == 2e-4 for group in optimizer.param_groups)
+    assert all(group["initial_lr"] == 2e-4 for group in optimizer.param_groups)
+
+
+def test_constant_scheduler_resume_rejects_max_steps_before_optimizer_step() -> None:
+    _, optimizer = _build_model_and_optimizer()
+    controller = _build_controller(
+        optimizer,
+        gradient_accumulation_steps=1,
+        max_steps=3,
+    )
+    state = controller.optimization_state_dict()
+    state["max_steps"] = 10
+
+    with pytest.raises(ValueError, match="optimizer_step"):
+        controller.load_optimization_state_dict(
+            state,
+            micro_step=4,
+            optimizer_step=4,
+            samples_seen=8,
+        )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("max_steps", 11),
+        ("learning_rate", 2e-3),
+        ("lr_warmup_steps", 3),
+    ],
+)
+@pytest.mark.parametrize("lr_scheduler", ["warmup_cosine", "OneCycleLR"])
+def test_nonconstant_scheduler_resume_rejects_schedule_setting_changes(
+    field: str,
+    value: int | float,
+    lr_scheduler: str,
+) -> None:
+    _, optimizer = _build_model_and_optimizer()
+    controller = _build_controller(
+        optimizer,
+        gradient_accumulation_steps=1,
+        max_steps=10,
+        lr_scheduler=lr_scheduler,
+        lr_warmup_steps=2,
+    )
+    state = controller.optimization_state_dict()
+    state[field] = value
+
+    with pytest.raises(ValueError, match="最適化設定"):
+        controller.load_optimization_state_dict(
+            state,
+            micro_step=1,
+            optimizer_step=1,
+            samples_seen=2,
+        )
+
+
 def test_optimization_controller_rejects_old_state_without_samples_seen() -> None:
     _, optimizer = _build_model_and_optimizer()
     controller = _build_controller(
@@ -380,6 +465,7 @@ def test_fp16_unscales_before_clip_and_updates_scaler_after_optimizer(
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPUがありません")
 def test_fp16_nonfinite_gradients_skip_optimizer_update() -> None:
     context = ExecutionContext.create(device="cuda", mixed_precision="fp16", seed=123)
+    context.seed_all(123)
     model = torch.nn.Linear(2, 1).cuda()
     optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
     controller = TrainOptimizationController(

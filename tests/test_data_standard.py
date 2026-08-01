@@ -5,7 +5,7 @@ import pytest
 import torch
 from PIL import Image
 
-from usimgen.config.schema import DataConfig, ExperimentConfig, MethodConfig, TrainConfig
+from usimgen.config.schema import DataConfig, ExperimentConfig, SDMMethodConfig, TrainConfig
 from usimgen.data.adapters import mask_to_onehot
 from usimgen.data.builder import build_dataloader
 from usimgen.data.cityscapes import CityscapesMaskDataset
@@ -178,7 +178,7 @@ def test_build_dataloader_sets_seeded_generator(tmp_path: Path) -> None:
 
     config = ExperimentConfig(
         experiment_name="test_loader_seed",
-        method=MethodConfig(name="sdm", params={}),
+        method=SDMMethodConfig(channel_mult=(1, 1)),
         data=DataConfig(
             dataset="standard_pairs",
             root_dir=tmp_path,

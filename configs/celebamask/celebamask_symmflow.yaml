@@ -2,15 +2,14 @@ experiment_name: celebamask_symmflow
 
 method:
   name: symmflow
-  params:
-    vae_pretrained_model_name_or_path: stabilityai/sd-vae-ft-mse
-    freeze_vae: true
-    sigma_min: 1.0e-4
-    beta: 10.0
-    image_weight: 0.7
-    ema_enabled: true
-    ema_decay: 0.9
-    ema_use_for_infer: true
+  vae_pretrained_model_name_or_path: stabilityai/sd-vae-ft-mse
+  freeze_vae: true
+  sigma_min: 1.0e-4
+  beta: 10.0
+  image_weight: 0.7
+  ema_enabled: true
+  ema_decay: 0.9
+  ema_use_for_infer: true
 
 data:
   dataset: standard_pairs
@@ -33,15 +32,15 @@ train:
   output_dir: outputs/celebamask/symmflow
   resume_checkpoint_path: null
   mixed_precision: bf16
-  max_steps: 1.2e6
+  max_steps: 1200000
   log_every: 50
-  save_every: 1e5
+  save_every: 100000
   learning_rate: 8e-5
   train_split: train
   gradient_accumulation_steps: 1
   max_grad_norm: 1.0
   lr_scheduler: "OneCycleLR"
-  lr_warmup_steps: 6e4
+  lr_warmup_steps: 60000
   deterministic: false
   validation_every: 10000
   validation_split: val

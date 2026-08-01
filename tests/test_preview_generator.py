@@ -2,7 +2,7 @@ from pathlib import Path
 
 import torch
 
-from usimgen.config.schema import DataConfig, ExperimentConfig, MethodConfig, TrainConfig
+from usimgen.config.schema import DataConfig, ExperimentConfig, SDMMethodConfig, TrainConfig
 from usimgen.utils import preview_generator as preview_generator_module
 
 
@@ -33,7 +33,7 @@ class _SeedCaptureAdapter:
 def _build_config(tmp_path: Path) -> ExperimentConfig:
     return ExperimentConfig(
         experiment_name="test_preview_generator",
-        method=MethodConfig(name="sdm", params={}),
+        method=SDMMethodConfig(channel_mult=(1, 1)),
         data=DataConfig(
             dataset="standard_pairs",
             root_dir=tmp_path,

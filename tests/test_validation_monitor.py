@@ -3,7 +3,7 @@ from pathlib import Path
 
 import torch
 
-from usimgen.config.schema import DataConfig, ExperimentConfig, MethodConfig, TrainConfig
+from usimgen.config.schema import DataConfig, ExperimentConfig, SDMMethodConfig, TrainConfig
 from usimgen.utils import validation_monitor as validation_monitor_module
 
 
@@ -33,7 +33,7 @@ class _FakeAccumulator:
 def _build_config(tmp_path: Path) -> ExperimentConfig:
     return ExperimentConfig(
         experiment_name="test_validation_monitor",
-        method=MethodConfig(name="sdm", params={}),
+        method=SDMMethodConfig(channel_mult=(1, 1)),
         data=DataConfig(
             dataset="standard_pairs",
             root_dir=tmp_path,

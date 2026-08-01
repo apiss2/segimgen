@@ -60,22 +60,6 @@ def _resolve_attention_head_dim(conditioned_config: dict[str, object]) -> int:
     return block_out_channels[0] // resolved_heads
 
 
-def _double_conv_weights(layer: nn.Module) -> nn.Module:
-    if not isinstance(layer, nn.Conv2d):
-        return layer
-
-    if layer.in_channels == 4:
-        layer.in_channels = 8
-        layer.weight.data = torch.cat([layer.weight.data, layer.weight.data], dim=1)
-
-    if layer.out_channels == 4:
-        layer.out_channels = 8
-        layer.weight.data = torch.cat([layer.weight.data, layer.weight.data], dim=0)
-        layer.bias.data = torch.cat([layer.bias.data, layer.bias.data], dim=0)
-
-    return layer
-
-
 class SymmFlowUNet(nn.Module):
     def __init__(
         self,

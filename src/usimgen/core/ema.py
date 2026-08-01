@@ -1,4 +1,7 @@
-from collections.abc import Mapping
+"""モデルの指数移動平均を管理する。"""
+
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from typing import Any
 
 import torch
@@ -67,6 +70,26 @@ class ModuleEMA:
             model_state[key] = backup_value
         model.load_state_dict(model_state)
         self._backup = None
+
+    @contextmanager
+    def average_parameters(
+        self,
+        model: torch.nn.Module,
+        *,
+        enabled: bool = True,
+    ) -> Iterator[None]:
+        """指定期間だけEMAパラメーターを適用し、終了時に必ず復元する。"""
+        should_apply = self.enabled and enabled
+        if should_apply and self._backup is not None:
+            raise RuntimeError("EMAパラメーターの適用範囲は入れ子にできません")
+
+        try:
+            if should_apply:
+                self.apply(model)
+            yield
+        finally:
+            if should_apply:
+                self.restore(model)
 
     def to_checkpoint(self) -> dict[str, Any]:
         return {
