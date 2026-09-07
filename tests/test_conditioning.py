@@ -5,6 +5,7 @@ from usimgen.methods.common.conditioning import (
     drop_condition,
     extract_mask_edges,
     semantic_map_to_mask_image,
+    semantic_map_to_palette_image,
 )
 
 
@@ -28,6 +29,26 @@ def test_semantic_map_to_mask_image_preserves_single_channel_values() -> None:
     mask_image = semantic_map_to_mask_image(semantic_map, image_channels=1)
 
     assert torch.equal(mask_image, torch.tensor([[[[-1.0, 0.0, 1.0]]]]))
+
+
+def test_semantic_map_to_palette_image_matches_semflow_palette() -> None:
+    semantic_map = torch.zeros(1, 3, 1, 3)
+    semantic_map[0, 0, 0, 0] = 1.0
+    semantic_map[0, 1, 0, 1] = 1.0
+    semantic_map[0, 2, 0, 2] = 1.0
+
+    palette_image = semantic_map_to_palette_image(semantic_map)
+
+    expected = torch.tensor(
+        [
+            [
+                [[-1.0, -1.0, -1.0]],
+                [[-1.0, -1.0, -1.0]],
+                [[-1.0, -1.0 + 100.0 / 255.0, -1.0 + 200.0 / 255.0]],
+            ]
+        ]
+    )
+    torch.testing.assert_close(palette_image, expected)
 
 
 def test_extract_mask_edges_marks_both_sides_of_boundaries() -> None:

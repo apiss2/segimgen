@@ -32,7 +32,6 @@ def ensure_builtin_methods_registered() -> None:
     importlib.import_module("usimgen.methods.sdm.adapter")
     importlib.import_module("usimgen.methods.scdm.adapter")
     importlib.import_module("usimgen.methods.controlnet.adapter")
-    importlib.import_module("usimgen.methods.scp_diff.adapter")
     importlib.import_module("usimgen.methods.semflow.adapter")
     importlib.import_module("usimgen.methods.symmflow.adapter")
     importlib.import_module("usimgen.methods.symmflow_lite.adapter")

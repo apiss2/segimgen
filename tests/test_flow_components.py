@@ -2,7 +2,7 @@ import torch
 
 from usimgen.core.flow import (
     FORWARD_FLOW,
-    FlowDirection,
+    REVERSE_FLOW,
     LinearFlowPath,
     SymmetricCoupledFlowPath,
 )
@@ -30,7 +30,7 @@ def test_linear_flow_path_respects_reverse_time_velocity() -> None:
     source = torch.zeros((1, 1, 1, 1))
     target = torch.ones_like(source)
 
-    sample = LinearFlowPath(direction=FlowDirection(start=1.0, end=0.0)).sample(
+    sample = LinearFlowPath(direction=REVERSE_FLOW).sample(
         source=source,
         target=target,
         generator=torch.Generator(device="cpu").manual_seed(1),

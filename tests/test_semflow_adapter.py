@@ -54,6 +54,9 @@ class _DummyLatentAutoencoder(torch.nn.Module):
             down = torch.cat([down, pad], dim=1)
         return down[:, : self._latent_channels, :, :]
 
+    def encode_mode(self, image: torch.Tensor) -> torch.Tensor:
+        return self.encode(image)
+
     def decode(self, latent: torch.Tensor) -> torch.Tensor:
         up = F.interpolate(latent[:, : self.image_channels, :, :], scale_factor=8, mode="nearest")
         return up.clamp(-1.0, 1.0)
@@ -61,6 +64,17 @@ class _DummyLatentAutoencoder(torch.nn.Module):
     @property
     def latent_channels(self) -> int:
         return self._latent_channels
+
+
+class _DummySemFlowModel(torch.nn.Module):
+    def __init__(self, **kwargs) -> None:
+        super().__init__()
+        del kwargs
+        self.scale = torch.nn.Parameter(torch.tensor(1.0))
+
+    def forward(self, state: torch.Tensor, timesteps: torch.Tensor) -> torch.Tensor:
+        del timesteps
+        return state * 0.0 + self.scale
 
 
 def _build_dummy_autoencoder(
@@ -82,7 +96,7 @@ def _build_dummy_autoencoder(
 def _build_config(tmp_path: Path, *, image_channels: int = 3) -> ExperimentConfig:
     return ExperimentConfig(
         experiment_name="test_semflow",
-        method=SemFlowMethodConfig(model_channels=16),
+        method=SemFlowMethodConfig(),
         data=DataConfig(
             dataset="standard_pairs",
             root_dir=tmp_path,
@@ -96,8 +110,13 @@ def _build_config(tmp_path: Path, *, image_channels: int = 3) -> ExperimentConfi
     )
 
 
-def test_semflow_adapter_train_and_infer_contract(tmp_path: Path, monkeypatch) -> None:
+def _patch_semflow_dependencies(monkeypatch) -> None:
     monkeypatch.setattr(semflow_adapter, "build_latent_autoencoder", _build_dummy_autoencoder)
+    monkeypatch.setattr(semflow_adapter, "SemFlowUNet", _DummySemFlowModel)
+
+
+def test_semflow_adapter_train_and_infer_contract(tmp_path: Path, monkeypatch) -> None:
+    _patch_semflow_dependencies(monkeypatch)
 
     config = _build_config(tmp_path)
     adapter = build_method_adapter(config, build_cpu_execution_context())
@@ -121,7 +140,7 @@ def test_semflow_adapter_train_and_infer_contract(tmp_path: Path, monkeypatch) -
 
 
 def test_semflow_adapter_supports_grayscale_images(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(semflow_adapter, "build_latent_autoencoder", _build_dummy_autoencoder)
+    _patch_semflow_dependencies(monkeypatch)
 
     config = _build_config(tmp_path, image_channels=1)
     adapter = build_method_adapter(config, build_cpu_execution_context())
@@ -141,7 +160,7 @@ def test_semflow_adapter_supports_grayscale_images(tmp_path: Path, monkeypatch) 
 
 
 def test_semflow_adapter_rejects_initial_noise(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(semflow_adapter, "build_latent_autoencoder", _build_dummy_autoencoder)
+    _patch_semflow_dependencies(monkeypatch)
 
     adapter = build_method_adapter(_build_config(tmp_path), build_cpu_execution_context())
     batch = {"semantic_map": torch.zeros(1, 4, 64, 64)}
@@ -151,7 +170,7 @@ def test_semflow_adapter_rejects_initial_noise(tmp_path: Path, monkeypatch) -> N
 
 
 def test_semflow_inference_advances_from_zero_to_one(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(semflow_adapter, "build_latent_autoencoder", _build_dummy_autoencoder)
+    _patch_semflow_dependencies(monkeypatch)
     config = _build_config(tmp_path)
     config.infer = InferConfig(
         checkpoint_path=tmp_path / "dummy.pt",
@@ -164,13 +183,11 @@ def test_semflow_inference_advances_from_zero_to_one(tmp_path: Path, monkeypatch
     def _predict_velocity(
         state: torch.Tensor,
         timesteps: torch.Tensor,
-        semantic_map: torch.Tensor,
     ) -> torch.Tensor:
-        del semantic_map
         seen_timesteps.append(int(timesteps[0].item()))
         return torch.zeros_like(state)
 
     monkeypatch.setattr(adapter.model, "forward", _predict_velocity)
     adapter.infer({"semantic_map": torch.zeros(1, 4, 64, 64)})
 
-    assert seen_timesteps == [0, 249, 249, 499, 499, 749, 749, 999]
+    assert seen_timesteps == [1000, 750, 750, 500, 500, 250, 250, 0]

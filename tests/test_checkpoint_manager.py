@@ -90,7 +90,6 @@ def _config(
     return ExperimentConfig(
         experiment_name="checkpoint_test",
         method=SemFlowMethodConfig(
-            model_channels=1,
             vae_pretrained_model_name_or_path=vae_source or "stabilityai/sd-vae-ft-mse",
         ),
         data=DataConfig(

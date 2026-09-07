@@ -14,11 +14,6 @@ _METHODS = {
         base_unet_pretrained_model_name_or_path: base-unet
         base_unet_fixed_context_source: stable_diffusion
     """,
-    "scp_diff": """
-        name: scp_diff
-        base_unet_pretrained_model_name_or_path: base-unet
-        base_unet_fixed_context_source: stable_diffusion
-    """,
     "semflow": "name: semflow",
     "symmflow": "name: symmflow",
     "symmflow_lite": "name: symmflow_lite",
@@ -60,8 +55,7 @@ def test_loads_minimum_valid_config_for_each_method(
     tmp_path: Path,
     method_name: str,
 ) -> None:
-    infer_yaml = "checkpoint_path: ./checkpoint.pt" if method_name == "scp_diff" else None
-    path = _write_config(tmp_path, _METHODS[method_name], infer_yaml=infer_yaml)
+    path = _write_config(tmp_path, _METHODS[method_name])
 
     config = load_experiment_config([path])
 
@@ -74,8 +68,7 @@ def test_rejects_unknown_method_field_for_each_method(
     method_name: str,
 ) -> None:
     method_yaml = f"{dedent(_METHODS[method_name]).strip()}\nunknown_setting: true"
-    infer_yaml = "checkpoint_path: ./checkpoint.pt" if method_name == "scp_diff" else None
-    path = _write_config(tmp_path, method_yaml, infer_yaml=infer_yaml)
+    path = _write_config(tmp_path, method_yaml)
 
     with pytest.raises(ValidationError, match="unknown_setting"):
         load_experiment_config([path])
@@ -244,34 +237,6 @@ def test_rejects_invalid_controlnet_settings(
 
 
 @pytest.mark.parametrize(
-    ("addition", "infer_yaml", "error"),
-    [
-        ("prior_type: unknown", "checkpoint_path: ./checkpoint.pt", "prior_type"),
-        ("prior_type: spatial", "checkpoint_path: ./checkpoint.pt", "prior_stats_path"),
-        (
-            "num_train_timesteps: 10\nprior_diffusion_step: 10",
-            "checkpoint_path: ./checkpoint.pt",
-            "prior_diffusion_step",
-        ),
-        ("", None, "infer"),
-    ],
-)
-def test_rejects_invalid_scp_diff_settings(
-    tmp_path: Path,
-    addition: str,
-    infer_yaml: str | None,
-    error: str,
-) -> None:
-    method_yaml = dedent(_METHODS["scp_diff"]).strip()
-    if addition:
-        method_yaml = f"{method_yaml}\n{addition}"
-    path = _write_config(tmp_path, method_yaml, infer_yaml=infer_yaml)
-
-    with pytest.raises(ValidationError, match=error):
-        load_experiment_config([path])
-
-
-@pytest.mark.parametrize(
     ("method_yaml", "error"),
     [
         ("name: semflow\nmodel_channels: 0", "model_channels"),
@@ -313,7 +278,6 @@ def test_rejects_invalid_vae_latent_resolution(
         ("sdm", "euler"),
         ("scdm", "heun"),
         ("controlnet", "euler"),
-        ("scp_diff", "heun"),
         ("semflow", "ddpm"),
         ("symmflow", "ddim"),
         ("symmflow_lite", "dpmpp_2m"),
@@ -387,22 +351,18 @@ def test_omitted_method_defaults_are_deterministic(
         "sdm": ("model_channels", 64),
         "scdm": ("cond_opt", "discrete_zero_classwise"),
         "controlnet": ("conditioning_scale", 1.0),
-        "scp_diff": ("prior_type", "normal"),
-        "semflow": ("model_channels", 64),
+        "semflow": ("semantic_palette_size", 6),
         "symmflow": ("beta", 15.0),
         "symmflow_lite": ("beta", 15.0),
     }
-    infer_yaml = "checkpoint_path: ./checkpoint.pt" if method_name == "scp_diff" else None
     first_path = _write_config(
         tmp_path,
         _METHODS[method_name],
-        infer_yaml=infer_yaml,
         filename="first.yaml",
     )
     second_path = _write_config(
         tmp_path,
         _METHODS[method_name],
-        infer_yaml=infer_yaml,
         filename="second.yaml",
     )
 

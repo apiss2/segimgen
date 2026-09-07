@@ -6,7 +6,7 @@ import torch.nn.functional as F
 
 from usimgen.config.schema import ExperimentConfig, SemFlowMethodConfig
 from usimgen.core.execution import ExecutionContext
-from usimgen.core.flow import FORWARD_FLOW, LinearFlowPath
+from usimgen.core.flow import FORWARD_FLOW, REVERSE_FLOW, LinearFlowPath
 from usimgen.core.interfaces import (
     Batch,
     LossOutput,
@@ -17,7 +17,7 @@ from usimgen.core.interfaces import (
 from usimgen.core.registry import register_method
 from usimgen.core.training import TrainingEngine
 from usimgen.infer.flow import FlowInferenceEngine, FlowSamplingPlan
-from usimgen.methods.common.conditioning import semantic_map_to_mask_image
+from usimgen.methods.common.conditioning import semantic_map_to_palette_image
 from usimgen.methods.common.latent_autoencoder import (
     LatentAutoencoder,
     build_latent_autoencoder,
@@ -40,6 +40,9 @@ class SemFlowAdapter(MethodAdapter):
     ema_use_for_infer: bool = field(default=False, init=False)
     training_engine: TrainingEngine = field(init=False)
     flow_path: LinearFlowPath = field(init=False)
+    semantic_palette_size: int = field(default=6, init=False)
+    semantic_palette_step: int = field(default=50, init=False)
+    semantic_perturbation_scale: float = field(default=0.1, init=False)
 
     def build_modules(self, context: ExecutionContext) -> None:
         self.execution_context = context
@@ -55,11 +58,13 @@ class SemFlowAdapter(MethodAdapter):
         self.device = self.execution_context.device
         method = self._method_config()
 
-        num_classes = self.config.data.num_classes
         self.image_channels = int(self.config.data.image_channels)
         self.ema_enabled = method.ema_enabled
         self.ema_use_for_infer = method.ema_use_for_infer
         self.freeze_vae = method.freeze_vae
+        self.semantic_palette_size = method.semantic_palette_size
+        self.semantic_palette_step = method.semantic_palette_step
+        self.semantic_perturbation_scale = method.semantic_perturbation_scale
 
         self.autoencoder = build_latent_autoencoder(
             context=self.execution_context,
@@ -69,14 +74,15 @@ class SemFlowAdapter(MethodAdapter):
             image_channels=self.image_channels,
         )
         self.latent_channels = self.autoencoder.latent_channels
-        latent_sample_size = self.config.data.image_size // 8
         self.flow_path = LinearFlowPath(direction=FORWARD_FLOW)
 
         self.model = SemFlowUNet(
+            pretrained_model_name_or_path=method.unet_pretrained_model_name_or_path,
             latent_channels=self.latent_channels,
-            cond_channels=num_classes,
-            model_channels=method.model_channels,
-            sample_size=latent_sample_size,
+            unet_subfolder=method.unet_subfolder,
+            tokenizer_subfolder=method.tokenizer_subfolder,
+            text_encoder_subfolder=method.text_encoder_subfolder,
+            pretrained_model_revision=method.pretrained_model_revision,
         ).to(self.device)
         self.training_engine = TrainingEngine(
             method=self,
@@ -95,43 +101,53 @@ class SemFlowAdapter(MethodAdapter):
         self.optimization = self.training_engine.optimization
         self.ema = self.training_engine.ema
 
+    def _semantic_image(self, semantic_map: torch.Tensor) -> torch.Tensor:
+        return semantic_map_to_palette_image(
+            semantic_map,
+            palette_size=self.semantic_palette_size,
+            palette_step=self.semantic_palette_step,
+        )
+
+    def _perturb_semantic_image(self, semantic_image: torch.Tensor) -> torch.Tensor:
+        if self.semantic_perturbation_scale == 0.0:
+            return semantic_image
+        noise = torch.rand(
+            semantic_image.shape,
+            device=semantic_image.device,
+            dtype=semantic_image.dtype,
+            generator=self.execution_context.generator,
+        )
+        return semantic_image + self.semantic_perturbation_scale * (noise - 0.5)
+
     def compute_loss(self, batch: Batch) -> LossOutput:
         image = batch["image"]
         semantic_map = batch["semantic_map"]
         if not isinstance(image, torch.Tensor) or not isinstance(semantic_map, torch.Tensor):
             raise TypeError("imageとsemantic_mapはテンソルである必要があります")
-        mask_image = semantic_map_to_mask_image(
-            semantic_map,
-            image_channels=self.image_channels,
-        )
+        semantic_map = semantic_map.to(self.device)
+        semantic_image = self._perturb_semantic_image(self._semantic_image(semantic_map))
 
         if self.freeze_vae:
             with torch.no_grad():
-                z_target = self.autoencoder.encode(
+                z_image = self.autoencoder.encode(
                     image,
                     generator=self.execution_context.generator,
                 )
-                z_source = self.autoencoder.encode(
-                    mask_image,
-                    generator=self.execution_context.generator,
-                )
+                z_semantic = self.autoencoder.encode_mode(semantic_image)
         else:
-            z_target = self.autoencoder.encode(
+            z_image = self.autoencoder.encode(
                 image,
                 generator=self.execution_context.generator,
             )
-            z_source = self.autoencoder.encode(
-                mask_image,
-                generator=self.execution_context.generator,
-            )
+            z_semantic = self.autoencoder.encode_mode(semantic_image)
 
         flow_sample = self.flow_path.sample(
-            source=z_source,
-            target=z_target,
+            source=z_image,
+            target=z_semantic,
             generator=self.execution_context.generator,
         )
-        timestep_index = torch.clamp((flow_sample.time * 999.0).long(), min=0, max=999)
-        pred_velocity = self.model(flow_sample.state, timestep_index, semantic_map)
+        timestep_index = flow_sample.time * 1000.0
+        pred_velocity = self.model(flow_sample.state, timestep_index)
         loss = F.mse_loss(pred_velocity, flow_sample.target_velocity)
         return LossOutput(loss=loss)
 
@@ -170,21 +186,15 @@ class SemFlowAdapter(MethodAdapter):
             raise ValueError("SemFlow はノイズではなくマスク潜在表現を初期状態として使用します")
 
         semantic_map = batch["semantic_map"].to(self.device)
-        mask_image = semantic_map_to_mask_image(
-            semantic_map,
-            image_channels=self.image_channels,
-        )
+        semantic_image = self._perturb_semantic_image(self._semantic_image(semantic_map))
         with self.execution_context.autocast():
-            source = self.autoencoder.encode(
-                mask_image,
-                generator=self.execution_context.generator,
-            )
+            source = self.autoencoder.encode_mode(semantic_image)
         prepared_batch = dict(batch)
         prepared_batch["semantic_map"] = semantic_map
         return FlowSamplingPlan(
             state=source.float().clone(),
             batch=prepared_batch,
-            direction=FORWARD_FLOW,
+            direction=REVERSE_FLOW,
         )
 
     def predict_for_sampling(
@@ -193,17 +203,15 @@ class SemFlowAdapter(MethodAdapter):
         time_or_step: float,
         batch: Batch,
     ) -> torch.Tensor:
-        semantic_map = batch["semantic_map"]
-        if not isinstance(semantic_map, torch.Tensor):
-            raise TypeError("semantic_mapはテンソルである必要があります")
+        del batch
         timestep_index = torch.full(
             (state.shape[0],),
-            fill_value=int(time_or_step * 999),
+            fill_value=int(round(time_or_step * 1000.0)),
             device=self.device,
             dtype=torch.long,
         )
         with self.execution_context.autocast():
-            velocity = self.model(state, timestep_index, semantic_map)
+            velocity = self.model(state, timestep_index)
         return velocity.to(dtype=state.dtype)
 
     def finish_flow_sampling(

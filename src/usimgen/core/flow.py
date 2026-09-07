@@ -16,6 +16,7 @@ class FlowDirection:
 
 
 FORWARD_FLOW = FlowDirection(start=0.0, end=1.0)
+REVERSE_FLOW = FlowDirection(start=1.0, end=0.0)
 
 
 @dataclass(frozen=True, slots=True)

@@ -62,7 +62,7 @@ class _DummyMethod:
 def _build_config(tmp_path: Path) -> ExperimentConfig:
     return ExperimentConfig(
         experiment_name="training_engine_test",
-        method=SemFlowMethodConfig(model_channels=1),
+        method=SemFlowMethodConfig(),
         data=DataConfig(
             root_dir=tmp_path,
             image_size=8,

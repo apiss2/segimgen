@@ -81,14 +81,6 @@ def _validate_checkpoint_policy_config(config: ExperimentConfig) -> None:
     )
 
 
-def _validate_trainable_method(config: ExperimentConfig) -> None:
-    if config.method.name == "scp_diff":
-        raise NotImplementedError(
-            "SCP-Diffは学習非対応の推論専用手法です。"
-            "学習済みControlNetチェックポイントをinfer.checkpoint_pathに指定してください"
-        )
-
-
 def _load_best_checkpoint_score(
     *,
     output_dir: Path,
@@ -215,7 +207,6 @@ def _save_training_checkpoint(
 
 
 def run_train(config: ExperimentConfig) -> Path:
-    _validate_trainable_method(config)
     _validate_checkpoint_policy_config(config)
 
     seed = config.train.seed

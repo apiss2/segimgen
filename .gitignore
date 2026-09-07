@@ -1,12 +1,5 @@
-# CardiacUDAの元データ・中間形式・実験生成物
-/datasets/
-/outputs/
-/.cache/
-**/*.nii
-**/*.nii.gz
-**/*.safetensors
-**/*.ckpt
-**/*.mp4
+datasets
+outputs/
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

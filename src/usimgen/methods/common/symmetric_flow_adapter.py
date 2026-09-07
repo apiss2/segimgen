@@ -83,9 +83,6 @@ class SymmetricFlowAdapter(MethodAdapter):
             freeze=self.freeze_vae,
             image_channels=self.image_channels,
         )
-        frozen_dtype = self.execution_context.autocast_dtype
-        if self.freeze_vae and frozen_dtype is not None:
-            self.autoencoder.vae.to(dtype=frozen_dtype)
         self.latent_channels = self.autoencoder.latent_channels
         self.flow_path = SymmetricCoupledFlowPath(
             sigma_min=method.sigma_min,

@@ -85,7 +85,7 @@ class _DummyMethod:
 def _config(tmp_path: Path) -> ExperimentConfig:
     return ExperimentConfig(
         experiment_name="dummy_method",
-        method=SemFlowMethodConfig(model_channels=16),
+        method=SemFlowMethodConfig(),
         data=DataConfig(
             dataset="standard_pairs",
             root_dir=tmp_path,

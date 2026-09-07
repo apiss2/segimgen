@@ -8,7 +8,6 @@ from usimgen.config.schema import (
     DataConfig,
     ExperimentConfig,
     InferConfig,
-    SCPDiffMethodConfig,
     SDMMethodConfig,
     TrainConfig,
 )
@@ -147,24 +146,6 @@ def test_run_train_counts_max_steps_as_optimizer_updates(tmp_path: Path, monkeyp
         optimizer_step=3,
         samples_seen=6,
     )
-
-
-def test_run_train_rejects_scp_diff_before_data_or_model_build(tmp_path: Path, monkeypatch) -> None:
-    config = _build_config(tmp_path, max_steps=1)
-    config.method = SCPDiffMethodConfig(
-        base_unet_pretrained_model_name_or_path="dummy/unet",
-        base_unet_fixed_context_source="none",
-    )
-
-    def _unexpected_call(*args, **kwargs):
-        del args, kwargs
-        raise AssertionError("SCP-Diffの拒否前にデータまたはモデルを構築しました")
-
-    monkeypatch.setattr(train_runner, "build_dataloader", _unexpected_call)
-    monkeypatch.setattr(train_runner, "build_method_adapter", _unexpected_call)
-
-    with pytest.raises(NotImplementedError, match="SCP-Diffは学習非対応"):
-        train_runner.run_train(config)
 
 
 def test_run_train_triggers_preview_on_save_every(tmp_path: Path, monkeypatch) -> None:

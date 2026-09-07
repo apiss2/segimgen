@@ -58,8 +58,6 @@ class StandardPairsDataset(Dataset):
 
         if len(self.samples) == 0:
             raise RuntimeError("No valid image-mask pairs found in standard_pairs dataset.")
-        if config.max_samples is not None:
-            self.samples = self.samples[: config.max_samples]
 
     def _apply_train_augmentations(
         self,
