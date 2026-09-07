@@ -32,6 +32,7 @@ class DataConfig(ConfigModel):
     ignore_index: int | None = 255
     batch_size: PositiveInt = 4
     num_workers: NonNegativeInt = 4
+    max_samples: PositiveInt | None = None
     image_dirname: str = "images"
     mask_dirname: str = "masks"
     image_suffix: str = ""
@@ -52,6 +53,27 @@ class DataConfig(ConfigModel):
         return self
 
 
+class CardiacUDAConfig(ConfigModel):
+    """CardiacUDAの変換、連続フレーム生成、評価に共通する設定。"""
+
+    source_root: Path
+    prepared_root: Path = Path("datasets/cardiacUDC_prepared_256")
+    metadata_filename: str = "metadata.jsonl"
+    seven_zip_executable: str = "7z"
+    min_mask_pixels: NonNegativeInt = 1
+    skip_invalid: bool = False
+    max_volumes: PositiveInt | None = None
+    group_splits: dict[str, Literal["train", "val", "test", "exclude"]] = Field(
+        default_factory=dict
+    )
+    sequence_split: str = "val"
+    sequence_length: PositiveInt = 16
+    frame_stride: PositiveInt = 1
+    sequence_output_dir: Path = Path("outputs/cardiacudc/sequence")
+    fps: PositiveFloat = 10.0
+    seed: int = 42
+
+
 class TrainConfig(ConfigModel):
     output_dir: Path = Path("outputs/sdm")
     resume_checkpoint_path: Path | None = None
@@ -62,6 +84,8 @@ class TrainConfig(ConfigModel):
     log_every: PositiveInt = 20
     save_every: PositiveInt = 500
     learning_rate: PositiveFloat = 1e-4
+    optimizer: Literal["adamw", "adafactor"] = "adamw"
+    optimizer_foreach: bool | None = None
     train_split: str = "train"
     gradient_accumulation_steps: PositiveInt = 1
     max_grad_norm: PositiveFloat | None = None
@@ -206,12 +230,14 @@ class ControlNetMethodConfig(DiffusionMethodConfig):
     base_unet_pretrained_model_name_or_path: str
     base_unet_subfolder: str | None = None
     base_unet_revision: str | None = None
+    base_unet_sample_size_override: PositiveInt | None = None
     base_unet_fixed_context_source: Literal["stable_diffusion", "artifact", "none"]
     base_unet_fixed_context_path: Path | None = None
     base_unet_context_pretrained_model_name_or_path: str | None = None
     base_unet_tokenizer_subfolder: str = "tokenizer"
     base_unet_text_encoder_subfolder: str = "text_encoder"
     base_unet_context_revision: str | None = None
+    trainable_weights_dtype: Literal["fp32", "fp16"] = "fp32"
     conditioning_scale: Annotated[float, Field(strict=True, ge=0.0)] = 1.0
     vae_pretrained_model_name_or_path: str = "stabilityai/sd-vae-ft-mse"
     vae_subfolder: str | None = None
@@ -304,6 +330,7 @@ class ExperimentConfig(ConfigModel):
     infer: InferConfig | None = None
     eval: EvalConfig = Field(default_factory=EvalConfig)
     scp_prior: SCPPriorPreparationConfig | None = None
+    cardiacudc: CardiacUDAConfig | None = None
 
     @model_validator(mode="after")
     def validate_method_integration(self) -> "ExperimentConfig":

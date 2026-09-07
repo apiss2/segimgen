@@ -1,0 +1,63 @@
+experiment_name: cardiacudc_symmflow
+
+method:
+  name: symmflow
+  vae_pretrained_model_name_or_path: stabilityai/sd-vae-ft-mse
+  freeze_vae: true
+  beta: 15.0
+  image_weight: 0.9
+
+data:
+  dataset: standard_pairs
+  root_dir: ./datasets/cardiacUDC_prepared_256
+  image_size: 256
+  image_channels: 1
+  num_classes: 7
+  ignore_index: 255
+  batch_size: 4
+  num_workers: 0
+  augment_enabled: false
+
+train:
+  output_dir: outputs/cardiacudc/symmflow
+  max_steps: 1000
+  log_every: 50
+  save_every: 500
+  learning_rate: 0.0001
+  optimizer: adafactor
+  mixed_precision: fp16
+  optimizer_foreach: false
+  train_split: train
+  tensorboard_enabled: false
+  preview_enabled: false
+
+infer:
+  checkpoint_path: outputs/cardiacudc/symmflow/latest.pt
+  output_dir: outputs/cardiacudc/symmflow/infer
+  split: train
+  seed: 42
+  num_samples: 16
+  num_inference_steps: 8
+
+eval:
+  metrics: [fid, lpips, clip_similarity]
+  output_dir: outputs/cardiacudc/symmflow/eval
+
+cardiacudc:
+  source_root: ./datasets/cardiacUDC
+  prepared_root: ./datasets/cardiacUDC_prepared_256
+  min_mask_pixels: 1
+  sequence_split: val
+  sequence_length: 16
+  frame_stride: 1
+  sequence_output_dir: outputs/cardiacudc/symmflow/sequence
+  fps: 10.0
+  seed: 42
+  group_splits:
+    Site_G_100: train
+    Site_G_20: train
+    Site_G_29: train
+    Site_R_126: train
+    Site_R_52: train
+    label_all_frame: val
+    Site_R_73: exclude

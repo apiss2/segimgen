@@ -15,10 +15,14 @@ def _normalize_metadata(value: Any) -> Any:
     if value is None or isinstance(value, str | int | float | bool):
         return value
     if isinstance(value, Mapping):
-        return {
-            str(key): _normalize_metadata(item)
-            for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
-        }
+        normalized: dict[str, Any] = {}
+        for key, item in sorted(value.items(), key=lambda pair: str(pair[0])):
+            normalized_key = str(key)
+            if normalized_key == "_use_default_values" and isinstance(item, list | tuple):
+                normalized[normalized_key] = sorted(_normalize_metadata(entry) for entry in item)
+            else:
+                normalized[normalized_key] = _normalize_metadata(item)
+        return normalized
     if isinstance(value, list | tuple):
         return [_normalize_metadata(item) for item in value]
     if isinstance(value, set):
@@ -184,6 +188,7 @@ class MaskOnlyControlNet(nn.Module):
         base_unet_pretrained_model_name_or_path: str,
         base_unet_subfolder: str | None,
         base_unet_revision: str | None,
+        base_unet_sample_size_override: int | None = None,
         fixed_context_source: str,
         fixed_context_path: str | Path | None,
         context_pretrained_model_name_or_path: str | None,
@@ -208,6 +213,8 @@ class MaskOnlyControlNet(nn.Module):
                 revision=base_unet_revision,
             ),
         )
+        if base_unet_sample_size_override is not None:
+            self.base_unet.config.sample_size = int(base_unet_sample_size_override)
         self._validate_base_unet(
             latent_channels=latent_channels,
             sample_size=sample_size,

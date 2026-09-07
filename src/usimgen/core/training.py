@@ -48,10 +48,16 @@ class TrainingEngine:
         parameters = list(method.trainable_parameters())
         if not parameters:
             raise ValueError("学習可能なパラメーターがありません")
-        self.optimizer = torch.optim.AdamW(
-            parameters,
-            lr=config.train.learning_rate,
-        )
+        optimizer_kwargs: dict[str, object] = {"lr": config.train.learning_rate}
+        if config.train.optimizer_foreach is not None:
+            optimizer_kwargs["foreach"] = config.train.optimizer_foreach
+        if config.train.optimizer == "adamw":
+            self.optimizer = torch.optim.AdamW(parameters, **optimizer_kwargs)
+        elif config.train.optimizer == "adafactor":
+            optimizer_kwargs["weight_decay"] = 0.01
+            self.optimizer = torch.optim.Adafactor(parameters, **optimizer_kwargs)
+        else:
+            raise ValueError(f"未対応のオプティマイザーです: {config.train.optimizer}")
         self.optimization = TrainOptimizationController(
             optimizer=self.optimizer,
             train_config=config.train,

@@ -1,0 +1,67 @@
+experiment_name: cardiacudc_controlnet
+
+method:
+  name: controlnet
+  base_unet_pretrained_model_name_or_path: stable-diffusion-v1-5/stable-diffusion-v1-5
+  base_unet_subfolder: unet
+  base_unet_sample_size_override: 32
+  trainable_weights_dtype: fp32
+  base_unet_fixed_context_source: stable_diffusion
+  noise_schedule: linear
+  conditioning_scale: 1.0
+  vae_pretrained_model_name_or_path: stable-diffusion-v1-5/stable-diffusion-v1-5
+  vae_subfolder: vae
+  freeze_vae: true
+
+data:
+  dataset: standard_pairs
+  root_dir: ./datasets/cardiacUDC_prepared_256
+  image_size: 256
+  image_channels: 1
+  num_classes: 7
+  ignore_index: 255
+  batch_size: 4
+  num_workers: 0
+  augment_enabled: false
+
+train:
+  output_dir: outputs/cardiacudc/controlnet
+  max_steps: 1000
+  log_every: 50
+  save_every: 500
+  learning_rate: 0.0001
+  mixed_precision: fp16
+  train_split: train
+  tensorboard_enabled: false
+  preview_enabled: false
+
+infer:
+  checkpoint_path: outputs/cardiacudc/controlnet/latest.pt
+  output_dir: outputs/cardiacudc/controlnet/infer
+  split: train
+  seed: 42
+  num_samples: 16
+  num_inference_steps: 8
+
+eval:
+  metrics: [fid, lpips, clip_similarity]
+  output_dir: outputs/cardiacudc/controlnet/eval
+
+cardiacudc:
+  source_root: ./datasets/cardiacUDC
+  prepared_root: ./datasets/cardiacUDC_prepared_256
+  min_mask_pixels: 1
+  sequence_split: val
+  sequence_length: 16
+  frame_stride: 1
+  sequence_output_dir: outputs/cardiacudc/controlnet/sequence
+  fps: 10.0
+  seed: 42
+  group_splits:
+    Site_G_100: train
+    Site_G_20: train
+    Site_G_29: train
+    Site_R_126: train
+    Site_R_52: train
+    label_all_frame: val
+    Site_R_73: exclude

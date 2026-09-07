@@ -82,6 +82,9 @@ class ControlNetAdapter(MethodAdapter):
         )
         self.autoencoder.requires_grad_(False)
         self.autoencoder.eval()
+        frozen_dtype = self.execution_context.autocast_dtype
+        if frozen_dtype is not None:
+            self.autoencoder.vae.to(dtype=frozen_dtype)
         self.latent_channels = self.autoencoder.latent_channels
         self.vae_scale_factor = self.autoencoder.spatial_scale_factor
         if self.config.data.image_size % self.vae_scale_factor != 0:
@@ -96,6 +99,7 @@ class ControlNetAdapter(MethodAdapter):
             base_unet_pretrained_model_name_or_path=method.base_unet_pretrained_model_name_or_path,
             base_unet_subfolder=method.base_unet_subfolder,
             base_unet_revision=method.base_unet_revision,
+            base_unet_sample_size_override=method.base_unet_sample_size_override,
             fixed_context_source=method.base_unet_fixed_context_source,
             fixed_context_path=method.base_unet_fixed_context_path,
             context_pretrained_model_name_or_path=(
@@ -109,6 +113,14 @@ class ControlNetAdapter(MethodAdapter):
             sample_size=latent_sample_size,
             conditioning_scale=conditioning_scale,
         ).to(self.device)
+        if frozen_dtype is not None:
+            self.model.base_unet.to(dtype=frozen_dtype)
+        if method.trainable_weights_dtype == "fp16":
+            if self.execution_context.mixed_precision != "fp16":
+                raise ValueError(
+                    "ControlNetのtrainable_weights_dtype=fp16にはmixed_precision=fp16が必要です"
+                )
+            self.model.controlnet.to(dtype=torch.float16)
 
         noise_schedule = method.noise_schedule
         self.noise_scheduler = DDPMScheduler(
@@ -135,6 +147,7 @@ class ControlNetAdapter(MethodAdapter):
                 "latent_sample_size": latent_sample_size,
                 "num_classes": int(num_classes),
                 "noise_schedule": noise_schedule,
+                "trainable_weights_dtype": method.trainable_weights_dtype,
             },
         }
 
